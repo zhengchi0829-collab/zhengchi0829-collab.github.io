@@ -5,7 +5,7 @@ if(!root)return;
 const leagues=[
 ["足球","英超","soccer/eng.1"],["足球","西甲","soccer/esp.1"],["足球","德甲","soccer/ger.1"],["足球","義甲","soccer/ita.1"],["足球","法甲","soccer/fra.1"],["足球","歐冠","soccer/uefa.champions"],
 ["籃球","NBA","basketball/nba"],["籃球","NCAA","basketball/mens-college-basketball"],["籃球","NBL","basketball/nbl"],["籃球","TPBL","basketball/tpbl"],
-["棒球","MLB","baseball/mlb"],["棒球","NPB","baseball/npb"],["棒球","KBO","baseball/kbo"],["棒球","CPBL","baseball/cpbl"],["棒球","MiLB","baseball/milb"],["冰球","NHL","hockey/nhl"],["美式足球","NFL","football/nfl"]];
+["棒球","MLB","baseball/mlb"],["棒球","NPB","baseball/npb"],["棒球","KBO","baseball/kbo"],["棒球","CPBL","baseball/cpbl"],["棒球","MiLB","baseball/milb"],["冰球","NHL","hockey/nhl"],["冰球","AHL","hockey/ahl"],["冰球","KHL","hockey/khl"],["冰球","SHL","hockey/shl"],["美式足球","NFL","football/nfl"],["美式足球","NCAA 美式足球","football/college-football"],["美式足球","UFL","football/ufl"],["美式足球","CFL","football/cfl"]];
 const base="https://site.api.espn.com/apis/site/v2/sports/";
 const $sport=$("hz-odds-sport"),$league=$("hz-odds-league"),$match=$("hz-odds-match"),$detail=$("hz-odds-detail"),$status=$("hz-odds-status"),$refresh=$("hz-odds-refresh");
 const safe=x=>String(x??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -36,7 +36,8 @@ function monthRange(days){const now=new Date(),dates=new Set();for(let i=0;i<=da
 async function loadMatches(){const id=++request;oddsRequest++;games=[];$match.disabled=true;refreshBusy(true);$match.innerHTML='<option value="">讀取賽事中…</option>';$detail.innerHTML="";status("正在查詢聯賽近期賽程…");
 const lg=$league.value;
 if(lg==="snapshot"){await loadSnapshotMatches(id,$sport.value);return}
-try{const dates=monthRange(14),calls=dates.map(m=>get(base+lg+"/scoreboard?dates="+m+"&limit=300"+(lg==="basketball/mens-college-basketball"?"&groups=50":"")));
+if(["hockey/khl","hockey/shl"].includes(lg)){$match.innerHTML='<option value="">資料來源尚未接通</option>';status("此聯賽公開盤口尚未驗證，暫不提供賠率。");refreshBusy(false);return;}
+try{const dates=lg==="football/college-football"?Array.from({length:15},(_,i)=>new Date(Date.now()+i*86400000).toISOString().slice(0,10).replace(/-/g,"")):monthRange(14),calls=dates.map(m=>get(base+lg+"/scoreboard?dates="+m+"&limit=300"+(lg==="basketball/mens-college-basketball"?"&groups=50":lg==="football/college-football"?"&groups=80":"")));
 const results=await Promise.allSettled(calls);if(id!==request)return;
 if(!results.some(x=>x.status==="fulfilled"))throw Error("SOURCE_DOWN");
 const now=Date.now(),horizon=now+14*86400000;
@@ -110,7 +111,7 @@ async function getOdds(e,lg,force=false){
  const eventId=String(e.id);
  const date=new Date(e.date);
  const day=Number.isFinite(date.getTime())?date.toISOString().slice(0,10).replace(/-/g,""):"";
- const query=lg==="basketball/mens-college-basketball"?"&groups=50":"";
+ const query=lg==="basketball/mens-college-basketball"?"&groups=50":lg==="football/college-football"?"&groups=80":"";
  const summaryCall=get(base+lg+"/summary?event="+encodeURIComponent(eventId)).then(d=>bestOdds(d?.header?.competitions?.[0]?.odds,d?.pickcenter,d?.odds));
  const dailyCall=day?get(base+lg+"/scoreboard?dates="+day+"&limit=300"+query).then(d=>{const match=(d?.events||[]).find(x=>String(x.id)===eventId);return match?oddsFromEvent(match):null}):Promise.resolve(null);
  const cid=comp(e).id||eventId,parts=lg.split("/");
@@ -224,7 +225,7 @@ async function liveEventFor(e,lg){
  if(!league||!leagues.some(x=>x[2]===league))return null;
  const date=new Date(e.date);if(!Number.isFinite(date.getTime()))return null;
  const day=date.toISOString().slice(0,10).replace(/-/g,"");
- const query=league==="basketball/mens-college-basketball"?"&groups=50":"";
+ const query=league==="basketball/mens-college-basketball"?"&groups=50":league==="football/college-football"?"&groups=80":"";
  const scoreboard=await get(base+league+"/scoreboard?dates="+day+"&limit=300"+query).catch(()=>null);
  const row=e.sourceRow,stamp=Date.parse(e.date);
  const found=(scoreboard?.events||[]).filter(event=>{
