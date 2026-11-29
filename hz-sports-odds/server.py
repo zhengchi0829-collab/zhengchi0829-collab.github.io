@@ -23,7 +23,8 @@ ALLOWED_LEAGUES = {
     "basketball/mens-college-basketball", "basketball/nbl",
     "basketball/tpbl", "baseball/mlb", "baseball/npb",
     "baseball/kbo", "baseball/cpbl", "baseball/milb",
-    "hockey/nhl", "football/nfl",
+    "hockey/nhl", "hockey/ahl", "football/nfl", "football/college-football",
+    "football/ufl", "football/cfl",
 }
 cache = {}
 lock = threading.RLock()
