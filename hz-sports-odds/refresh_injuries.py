@@ -13,6 +13,8 @@ LEAGUES = (
     "soccer/fra.1", "soccer/uefa.champions", "basketball/nba",
     "basketball/mens-college-basketball", "basketball/nbl", "basketball/tpbl",
     "baseball/mlb", "baseball/npb", "baseball/kbo", "baseball/cpbl", "baseball/milb",
+    "hockey/nhl", "hockey/ahl", "football/nfl", "football/college-football",
+    "football/ufl", "football/cfl",
 )
 BASE = "https://site.api.espn.com/apis/site/v2/sports/"
 OUT = Path(__file__).resolve().parents[1] / "hz-sports" / "injury-cache.json"
