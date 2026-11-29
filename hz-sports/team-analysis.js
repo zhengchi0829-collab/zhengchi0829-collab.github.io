@@ -2,7 +2,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 const src="https://site.api.espn.com/apis/site/v2/sports/";
-const leagues=[["足球","英超","soccer/eng.1"],["足球","西甲","soccer/esp.1"],["足球","德甲","soccer/ger.1"],["足球","義甲","soccer/ita.1"],["足球","法甲","soccer/fra.1"],["足球","歐冠","soccer/uefa.champions"],["籃球","NBA","basketball/nba"],["籃球","NCAA","basketball/mens-college-basketball"],["籃球","NBL","basketball/nbl"],["籃球","TPBL","basketball/tpbl"],["棒球","MLB","baseball/mlb"],["棒球","NPB","baseball/npb"],["棒球","KBO","baseball/kbo"],["棒球","CPBL","baseball/cpbl"],["棒球","MiLB","baseball/milb"]];
+const leagues=[["足球","英超","soccer/eng.1"],["足球","西甲","soccer/esp.1"],["足球","德甲","soccer/ger.1"],["足球","義甲","soccer/ita.1"],["足球","法甲","soccer/fra.1"],["足球","歐冠","soccer/uefa.champions"],["籃球","NBA","basketball/nba"],["籃球","NCAA","basketball/mens-college-basketball"],["籃球","NBL","basketball/nbl"],["籃球","TPBL","basketball/tpbl"],["棒球","MLB","baseball/mlb"],["棒球","NPB","baseball/npb"],["棒球","KBO","baseball/kbo"],["棒球","CPBL","baseball/cpbl"],["棒球","MiLB","baseball/milb"],["冰球","NHL","hockey/nhl"],["美式足球","NFL","football/nfl"]];
 let epoch=0;const leagueCache=new Map();const knownTeams=new Map();const displayName=t=>window.hzTeamBilingual?.(t)||t?.displayName||t?.name||"待確認";const logoOf=t=>window.hzTeamLogo?.(t)||"";const logoImg=(t,cls="")=>{const url=logoOf(t);return url?'<img class="'+cls+'" src="'+esc(url)+'" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true">':'<span aria-hidden="true">🏅</span>'};
 const esc=x=>String(x??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmtDate=x=>new Date(x).toLocaleDateString("zh-TW",{timeZone:"Asia/Taipei",month:"2-digit",day:"2-digit"});
@@ -35,10 +35,12 @@ const list=[];
 for(const group of boxes)for(const stat of group.statistics||[]){
 const labels=stat.labels||stat.names||[];
 let index=-1;
-const keywords=type==="足球"?["G","GL","GOALS"]:type==="籃球"?["PTS","POINTS"]:["HR","HOME RUNS"];
+const category=String(stat.name||stat.type||stat.displayName||"").toLowerCase();
+if(type==="美式足球"&&!/^(rushing|receiving)$/.test(category))continue;
+const keywords=type==="足球"||type==="冰球"?["G","GL","GOALS"]:type==="籃球"?["PTS","POINTS"]:type==="美式足球"?["TD","TOUCHDOWNS"]:["HR","HOME RUNS"];
 index=labels.findIndex(v=>keywords.includes(String(v).toUpperCase().replace(/\s+/g," ")));
 if(index<0)continue;
-for(const a of stat.athletes||[]){const val=Number(a.stats?.[index]);if(!Number.isFinite(val)||val<0)continue;
+for(const a of stat.athletes||[]){const raw=a.stats?.[index];if(raw===null||raw===undefined||raw==="")continue;const val=Number(raw);if(!Number.isFinite(val)||val<0)continue;
 list.push({id:String(a.athlete?.id||a.athlete?.displayName||""),name:a.athlete?.displayName||a.athlete?.shortName||"未知球員",value:val,teamId:String(group.team?.id||"")})}}
 if(type==="足球"&&!list.length){
 for(const ev of data.keyEvents||[]){
@@ -58,7 +60,7 @@ const last=events.slice(0,5).map(e=>teamResult(e,tid)).filter(Boolean);
 if(!last.length){notice("目前沒有取得可核對的已完賽賽事，無法計算近五場勝率。");return}
 const wins=last.filter(x=>x.result==="勝").length,draws=last.filter(x=>x.result==="和").length,losses=last.filter(x=>x.result==="負").length;
 const rate=Math.round(wins/last.length*1000)/10;
-const label=kind==="足球"?"進球":kind==="籃球"?"得分":"全壘打";
+const label=kind==="足球"||kind==="冰球"?"進球":kind==="籃球"?"得分":kind==="美式足球"?"跑陣及接球達陣":"全壘打";
 const fixtureHtml=last.map(x=>'<tr><td>'+fmtDate(x.e.date)+'</td><td><span class="hz-team-matchname">'+logoImg(x.opp?.team,"hz-match-logo")+'<span>'+esc(displayName(x.opp?.team))+"</span></span></td><td>"+esc(x.t.score??"—")+" : "+esc(x.opp?.score??"—")+'</td><td><b>'+esc(x.result||"未知")+'</b></td></tr>').join("");
 $("hz-team-results").innerHTML='<div class="hz-analytics-teamheading">'+logoImg(teamObj,"hz-heading-logo")+'<h2>'+esc(teamName)+'</h2></div><div class="hz-team-tiles"><div class="hz-team-tile"><small>最近已完賽場次</small><strong>'+last.length+' / 5</strong></div><div class="hz-team-tile"><small>近五場勝率</small><strong>'+rate+'%</strong></div><div class="hz-team-tile"><small>勝 / 和 / 負</small><strong>'+wins+' / '+draws+' / '+losses+'</strong></div></div><h3>'+esc(teamName)+'｜近期戰績</h3><div class="table-wrap"><table><thead><tr><th>日期</th><th>對手</th><th>比分（本隊：對手）</th><th>結果</th></tr></thead><tbody>'+fixtureHtml+'</tbody></table></div><h3>主力球員｜最近 '+last.length+' 場'+label+'數</h3><div id="hz-player-scoring" class="hz-team-status">正在取得公開賽事技術統計…</div><p class="subtle">資料來源：ESPN 公開賽程與比賽技術統計。勝率以取得的最近最多五場已完賽為分母；和局不計勝場。球員表現只統計有核實技術統計的比賽，不代表完整賽季數據。</p>';
 const replies=await Promise.allSettled(last.map(x=>json(src+lg+"/summary?event="+encodeURIComponent(x.e.id))));
