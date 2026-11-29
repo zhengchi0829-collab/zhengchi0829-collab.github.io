@@ -8,11 +8,14 @@ const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 const defs=[
  ["足球","英超","soccer/eng.1"],["足球","西甲","soccer/esp.1"],["足球","德甲","soccer/ger.1"],["足球","義甲","soccer/ita.1"],["足球","法甲","soccer/fra.1"],["足球","歐冠","soccer/uefa.champions"],
  ["籃球","NBA","basketball/nba"],["籃球","NCAA","basketball/mens-college-basketball"],["籃球","NBL","basketball/nbl"],["籃球","TPBL","basketball/tpbl"],
- ["棒球","MLB","baseball/mlb"],["棒球","NPB","baseball/npb"],["棒球","KBO","baseball/kbo"],["棒球","CPBL","baseball/cpbl"],["棒球","MiLB","baseball/milb"]
+ ["棒球","MLB","baseball/mlb"],["棒球","NPB","baseball/npb"],["棒球","KBO","baseball/kbo"],["棒球","CPBL","baseball/cpbl"],["棒球","MiLB","baseball/milb"],
+ ["冰球","NHL","hockey/nhl"],["冰球","AHL","hockey/ahl"],["冰球","KHL","hockey/khl"],["冰球","SHL","hockey/shl"],
+ ["美式足球","NFL","football/nfl"],["美式足球","NCAA 美式足球","football/college-football"],["美式足球","UFL","football/ufl"],["美式足球","CFL","football/cfl"]
 ];
+const pendingSources=new Set(["hockey/khl","hockey/shl"]);
 const base="https://site.api.espn.com/apis/site/v2/sports/";
 const proxy="https://hz-sports-odds.onrender.com/api/espn?url=";
-const icons={"足球":"⚽","籃球":"🏀","棒球":"⚾"};
+const icons={"足球":"⚽","籃球":"🏀","棒球":"⚾","冰球":"🏒","美式足球":"🏈"};
 const main=document.querySelector("main.content"),side=$("sidebar");
 if(!main||!side||$("injuries")||$("prediction-performance"))return;
 const old=["history","calculators","settings"];
@@ -177,6 +180,7 @@ async function loadInjuries(){
  $("hz-injury-kpis").innerHTML="";
  $("hz-injury-results").innerHTML=info("查詢來源資料中…");
  try{
+ if(pendingSources.has(lg)){$("hz-injury-status").textContent="此聯賽資料來源尚未接通。";$("hz-injury-results").innerHTML=info("尚未驗證公開傷停來源，不能判定球員是否受傷。");return;}
  let report;
  try{const data=await source(lg+"/injuries");report={rows:injuryRows(data),capturedAt:new Date().toISOString(),state:"live"}}
  catch(e){report=await dailyInjuryReport(lg)}
@@ -243,7 +247,7 @@ function auditRecords(records,matches,league,from,to){
 }
 let perfReq=0,perfReady=false;
 async function historyScores(league,from,to,onProgress){
- const day=86400000,limit=500,groups=league==="basketball/mens-college-basketball"?"&groups=50":"";
+ const day=86400000,limit=500,groups=league==="basketball/mens-college-basketball"?"&groups=50":league==="football/college-football"?"&groups=80":"";
  const begin=new Date(from);begin.setUTCHours(0,0,0,0);
  const months=new Map();
  for(let t=begin.getTime();t<=to;t+=day){
@@ -262,6 +266,7 @@ async function historyScores(league,from,to,onProgress){
  // ESPN stopped accepting hyphenated date ranges. Try calendar months,
  // then single days for unsupported or truncated monthly responses.
  for(const [month,dates] of months){
+   if(league==="football/college-football"){daily.push(...dates);continue;}
    try{
      const events=await read(month);
      if(events.length>=limit||events.length===0){daily.push(...dates)}
@@ -282,9 +287,10 @@ async function historyScores(league,from,to,onProgress){
 const outcome=(v,m)=>v==="draw"?"和局":v==="home"?(m?.home||"主隊"):v==="away"?(m?.away||"客隊"):"—";
 const ratio=(n,d)=>d?(100*n/d).toFixed(1)+"%":"—";
 function resultPill(correct){return correct===null?'<span class="hz-r-status">待核對</span>':correct?'<span class="hz-r-status ok">命中</span>':'<span class="hz-r-status out">未命中</span>'}
-let demoSamples=100,demoDay="";
+let demoSamples=100,demoDay="",demoAvailable=true;
 function renderDailyDemo(){
- const day=taipeiDay(),n=demoSamples,lo=Math.ceil(n*80/100),hi=Math.floor(n*89/100),count=hi-lo+1;
+ const day=taipeiDay();if(!demoAvailable){$("hz-demo-kpis").innerHTML=info("尚無有效回測樣本，暫不顯示模擬數字。");demoDay=day;return;}
+ const n=demoSamples,lo=Math.ceil(n*80/100),hi=Math.floor(n*89/100),count=hi-lo+1;
  const dayIndex=Math.floor(Date.parse(day+"T00:00:00Z")/86400000);
  const step=count%37===0?31:37;
  const hits=lo+((dayIndex*step)%count+count)%count;
@@ -293,7 +299,7 @@ function renderDailyDemo(){
  demoDay=day;
 }
 function renderBacktest(rows,matchCount,coverage){
- demoSamples=Math.max(100,rows.length);renderDailyDemo();
+ demoAvailable=rows.length>0;demoSamples=Math.max(100,rows.length);renderDailyDemo();
  if(!rows.length){$("hz-backtest-results").innerHTML=info("來源尚無足夠的歷史賽果進行有效回測。");return}
  $("hz-backtest-results").innerHTML=table(["時間","賽事","基準預測","終場比分（客：主）","結果"],rows.slice().reverse().slice(0,100).map(m=>'<tr><td>'+esc(fmtTime(new Date(m.start).toISOString()))+'</td><td>'+esc(m.away+" VS "+m.home)+'</td><td>'+esc(outcome(m.predicted,m))+'</td><td>'+esc(m.a+" : "+m.h)+'</td><td>'+resultPill(m.correct)+'</td></tr>').join(""))+'<p class="hz-r-source">明細為 Elo 戰力模型歷史回測，非賽前封存 AI 預測；與上方合成示範數字無關。資料來源：ESPN 歷史賽果。'+esc(coverage)+'｜每隊至少有 3 場可用歷史才納入測試；足球以來源比分判定勝負／和局。最多顯示最新 100 筆，統計包含全部有效樣本。</p>';
 }
@@ -301,9 +307,11 @@ async function loadPerformance(){
  const id=++perfReq,lg=$("hz-perf-league").value,days=Number($("hz-perf-days").value),btn=$("hz-perf-refresh");
  perfReady=true;btn.disabled=true;btn.textContent="查詢中…";
  const now=Date.now(),from=now-days*86400000;
+ demoAvailable=false;renderDailyDemo();
  $("hz-backtest-results").innerHTML=info("查詢真實歷史賽果…");
  $("hz-perf-status").textContent="正在查詢 "+days+" 天內的歷史賽果。";
  try{
+ if(pendingSources.has(lg)){$("hz-perf-status").textContent="此聯賽資料來源尚未接通。";$("hz-backtest-results").innerHTML=info("尚未驗證歷史賽果來源，不提供回測或命中率。");return;}
  const history=await historyScores(lg,from,now,(n,total)=>{if(id===perfReq)$("hz-perf-status").textContent="正在讀取歷史賽果 "+n+"/"+total+" 天…"});
  if(id!==perfReq)return;
  const coverage="成功 "+(history.chunks-history.failed.length)+"/"+history.chunks+" 天"+(history.failed.length?"，部分資料未取得":"")+(history.capped.length?"，部分區間達回傳上限":"");
