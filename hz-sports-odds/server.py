@@ -7,12 +7,28 @@ import json
 import os
 import threading
 import time
+from datetime import datetime, timezone, timedelta
 
 PORT = int(os.environ.get("PORT", "10000"))
 MAX_BYTES = 12_000_000
 MAX_CACHE_BYTES = 4_000_000
 CACHE_TTL = 900
 STALE_TTL = 3600
+SNAPSHOT_MAX_AGE = timedelta(minutes=90)
+
+
+def fresh_snapshot(data, now=None):
+    now = now or datetime.now(timezone.utc)
+    try:
+        captured = datetime.fromisoformat(data['captured_at'].replace('Z', '+00:00'))
+        if captured.tzinfo is None:
+            return False
+        today = now.astimezone(timezone(timedelta(hours=8))).date().isoformat()
+        return (data.get('day') == today and
+                -timedelta(minutes=5) <= now - captured <= SNAPSHOT_MAX_AGE)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+
 ALLOWED_ORIGINS = {
     "https://zhengchi0829-collab.github.io",
     "https://hz-sports-ai.onrender.com",
@@ -140,9 +156,7 @@ class Handler(BaseHTTPRequestHandler):
                 data, stale = fetch_json(upstream)
                 if not isinstance(data, dict) or not isinstance(data.get("leagues"), dict):
                     raise ValueError("Invalid odds snapshot")
-                from datetime import datetime, timezone, timedelta
-                today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
-                if data.get("day") != today:
+                if not fresh_snapshot(data):
                     self._send(200, {"status": "stale", "day": data.get("day"),
                                      "leagues": {}, "source": "third_party_cached"})
                     return
