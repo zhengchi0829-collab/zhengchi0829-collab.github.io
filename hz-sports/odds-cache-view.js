@@ -103,8 +103,14 @@ function injuryReasonHTML(r){
  return '<div class="hz-r-injury-cn">'+esc(chineseInjury(r))+'</div>'+(raw?'<details class="hz-r-injury-original"><summary>查看來源原文</summary><span>'+esc(raw)+'</span></details>':'');
 }
 
+function historicalInjuryDate(value,now=Date.now()){
+ const stamp=Date.parse(value);
+ return Number.isFinite(stamp)&&now-stamp>365*86400000;
+}
 function injuryRows(data){
  if(!data||typeof data!=="object")throw Error("INVALID_INJURY_RESPONSE");
+ const year=data.season?.year;
+ if(Number.isInteger(year)&&year<new Date().getUTCFullYear()-1)throw Error("OUTDATED_INJURY_SEASON");
  const top=Array.isArray(data)?data:Array.isArray(data.injuries)?data.injuries:null;
  if(!top)throw Error("INJURY_DATA_NOT_EXPOSED");
  const rows=[],seen=new Set();
@@ -126,7 +132,8 @@ function injuryRows(data){
    const t=entry.team||player.team||team;
    const teamName=t?nameOf(t):"未標示球隊";
    const details=entry.details||{};
-   const st=injuryStatus(entry.status?.name||entry.status?.description||entry.status||entry.type?.description||entry.type?.name);
+   const originalStatus=injuryStatus(entry.status?.name||entry.status?.description||entry.status||entry.type?.description||entry.type?.name);
+   const st=historicalInjuryDate(entry.updated||entry.date)?{...originalStatus,kind:"",label:"舊紀錄・現況待確認"}:originalStatus;
    const id=[textValue(t?.id)||teamName,textValue(player.id)||playerName,textValue(entry.id)||st.raw,textValue(entry.date)].join("|");
    if(seen.has(id))return;seen.add(id);
    const injuryType=textValue(details.type),injuryLocation=textValue(details.location),injurySide=textValue(details.side);
@@ -174,7 +181,7 @@ function injuryCards(rows){
 function showInjuries(){
  const q=$("hz-injury-search").value.trim().toLowerCase(),team=$("hz-injury-team").value;
  const rows=injuryData.filter(r=>(!team||r.team===team)&&(!q||[r.player,r.team,r.status.label,r.status.raw,r.injury,r.comment,chineseInjury(r)].join(" ").toLowerCase().includes(q)));
- $("hz-injury-kpis").innerHTML=metric("傷停／出賽紀錄",rows.length,"來源列出的人次")+metric("缺陣／傷病名單",rows.filter(r=>r.status.kind==="out").length,"含來源列出的禁賽")+metric("出賽待定",rows.filter(r=>r.status.kind==="warn").length,"含可能出賽、賽前決定");
+ $("hz-injury-kpis").innerHTML=metric("傷停／出賽紀錄",rows.length,"含歷史來源紀錄")+metric("缺陣／傷病名單",rows.filter(r=>r.status.kind==="out").length,"不含現況待確認的舊紀錄")+metric("出賽待定",rows.filter(r=>r.status.kind==="warn").length,"不含現況待確認的舊紀錄");
  const sourceNote='<div class="hz-r-source">資料來源：<a target="_blank" rel="noopener noreferrer" href="'+esc(injurySource)+'">ESPN 公開傷停報告</a>｜讀取時間：'+esc(fmtTime(injuryReadAt))+'（不等於官方發布時間）'+(injuryCacheState==="stale"?"｜上次有效紀錄，今日來源尚未取得":injuryCacheState==="daily"?"｜每日排程快取":"｜本次直接讀取")+'</div>';
  if(!rows.length){$("hz-injury-results").innerHTML=info(injuryData.length?"沒有符合篩選條件的球員。":"來源本次未列出傷停紀錄，不代表全員健康。")+sourceNote;return}
  $("hz-injury-results").innerHTML=injuryCards(rows)+table(["球員／球隊","出賽狀態","傷病原因（中文）","紀錄日期","預計回歸（來源）"],rows.map(r=>'<tr><td><div class="hz-r-player">'+esc(r.player)+'</div><div class="hz-r-team">'+esc(r.team)+'</div></td><td><span class="hz-r-status '+r.status.kind+'">'+esc(r.status.label)+'</span><small class="hz-r-note">'+esc(r.status.raw)+'</small></td><td>'+injuryReasonHTML(r)+'</td><td>'+esc(fmtTime(r.date))+'</td><td>'+esc(fmtTime(r.returnDate))+'</td></tr>').join(""))+sourceNote;
