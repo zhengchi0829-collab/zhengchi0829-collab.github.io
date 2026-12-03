@@ -26,6 +26,11 @@ def now():
 
 
 def valid_report(data):
+    # A successful transport does not make a multi-year-old season current.
+    season = data.get('season') if isinstance(data, dict) else None
+    year = season.get('year') if isinstance(season, dict) else None
+    if isinstance(year, int) and year < datetime.now(timezone.utc).year - 1:
+        raise ValueError('Outdated injury season')
     top = data if isinstance(data, list) else data.get("injuries") if isinstance(data, dict) else None
     if not isinstance(top, list):
         raise ValueError("Missing injuries array")
