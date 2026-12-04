@@ -20,6 +20,8 @@ SNAPSHOT_MAX_AGE = timedelta(minutes=90)
 def fresh_snapshot(data, now=None):
     now = now or datetime.now(timezone.utc)
     try:
+        if data.get('status') == 'stale':
+            return False
         captured = datetime.fromisoformat(data['captured_at'].replace('Z', '+00:00'))
         if captured.tzinfo is None:
             return False
