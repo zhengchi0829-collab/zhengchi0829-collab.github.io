@@ -75,7 +75,13 @@ def main():
     for league, entry in results.items():
         old = prev.get(league, {})
         if entry["state"] == "unavailable" and isinstance(old, dict) and old.get("data") is not None and old.get("captured_at"):
-            entry.update(state="stale", data=old["data"], captured_at=old["captured_at"])
+            # Never resurrect a report rejected by current validation.
+            try:
+                valid_report(old["data"])
+            except (ValueError, TypeError, AttributeError):
+                pass
+            else:
+                entry.update(state="stale", data=old["data"], captured_at=old["captured_at"])
         print(league, entry["state"], entry.get("captured_at", "-"), entry.get("error", ""))
     output = {"schema_version": 1, "checked_at": now(), "leagues": results}
     tmp = OUT.with_suffix(".tmp")
