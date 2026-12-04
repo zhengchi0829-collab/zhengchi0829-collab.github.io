@@ -1,0 +1,94 @@
+name: Hz injury offline regression
+on:
+  pull_request:
+    paths:
+      - 'hz-sports-odds/refresh_injuries.py'
+      - 'hz-sports/odds-cache-view.js'
+      - '.github/workflows/hz-injury-regression.yml'
+  push:
+    branches: ['fix/injury-report-freshness-20261203']
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate current and historical reports offline
+        run: |
+          python -m py_compile hz-sports-odds/refresh_injuries.py
+          node --check hz-sports/odds-cache-view.js
+          python - <<'PY'
+          import sys
+          from datetime import datetime, timezone
+          sys.path.insert(0, 'hz-sports-odds')
+          from refresh_injuries import valid_report
+          year=datetime.now(timezone.utc).year
+          valid_report({'season':{'year':year},'injuries':[]})
+          for report in [{'season':{'year':year-3},'injuries':[]},{'bad':True},{'injuries':[{'bad':True}]}]:
+              try:
+                  valid_report(report)
+              except ValueError:
+                  continue
+              raise AssertionError('Invalid report accepted')
+          PY
+          node <<'JS'
+          const fs=require('node:fs'), assert=require('node:assert/strict');
+          const s=fs.readFileSync('hz-sports/odds-cache-view.js','utf8');
+          const src=s.slice(s.indexOf('const textValue='),s.indexOf('async function json('));
+          const f=new Function('window',src+';return {injuryRows,historicalInjuryDate}')({});
+          const y=new Date().getUTCFullYear();
+          assert.throws(()=>f.injuryRows({season:{year:y-3},injuries:[]}),/OUTDATED_INJURY_SEASON/);
+          assert.deepEqual(f.injuryRows({season:{year:y},injuries:[]}),[]);
+          const rows=f.injuryRows({season:{year:y},injuries:[{athlete:{id:'fixture',displayName:'Synthetic fixture'},status:'Out',date:new Date(Date.now()-366*86400000).toISOString()}]});
+          assert.equal(rows[0].status.kind,'');
+          assert.equal(f.historicalInjuryDate(new Date().toISOString()),false);
+          JS
+      - name: Install browser for isolated UI test
+        run: |
+          npm install --no-save --no-package-lock playwright
+          npx playwright install --with-deps chromium
+      - name: Test website in Chromium without calling sports providers
+        run: |
+          python -m http.server 8765 --bind 127.0.0.1 --directory hz-sports > /tmp/hz-web.log 2>&1 &
+          node <<'JS'
+          const {chromium}=require('playwright');
+          const assert=require('node:assert/strict');
+          (async()=>{
+            const browser=await chromium.launch({headless:true});
+            try {
+              for(const viewport of [{width:1280,height:800},{width:390,height:844}]){
+                const page=await browser.newPage({viewport});
+                let snapshotAge=10;
+                await page.route('**/*',async route=>{
+                  const u=new URL(route.request().url());
+                  if(u.hostname==='127.0.0.1')return route.continue();
+                  if(route.request().resourceType()==='image'||route.request().resourceType()==='font'||route.request().resourceType()==='stylesheet')return route.abort();
+                  const target=u.searchParams.get('url')||u.href;
+                  if(target.includes('tw_third_party_odds.json')||target.includes('/api/odds-snapshot')){
+                    const now=Date.now(),day=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now));
+                    return route.fulfill({json:{day,captured_at:new Date(now-snapshotAge*60000).toISOString(),leagues:{NBA:[{event_id:'fixture',home:'Synthetic Home',away:'Synthetic Away',start:new Date(now+86400000).toISOString(),home_price:1.91,away_price:1.92}]}}});
+                  }
+                  if(target.includes('/injuries'))return route.fulfill({json:{season:{year:new Date().getUTCFullYear()},injuries:[{athlete:{id:'fixture',displayName:'Synthetic Player'},status:'Out',date:new Date(Date.now()-366*86400000).toISOString()}]}});
+                  return route.fulfill({json:{events:[],teams:[],items:[]}});
+                });
+                await page.goto('http://127.0.0.1:8765/',{waitUntil:'domcontentloaded'});
+                await page.locator('#hz-home-slider').waitFor({state:'attached'});
+                await page.locator('#hz-injury-sport').waitFor({state:'attached'});
+                await page.evaluate(()=>location.hash='injuries');
+                await page.waitForFunction(()=>document.querySelector('#hz-injury-results')?.textContent.includes('Synthetic Player'));
+                assert.ok((await page.locator('#hz-injury-results').textContent()).includes('舊紀錄・現況待確認'));
+                const metrics=await page.locator('#hz-injury-kpis .hz-r-metric strong').allTextContents();
+                assert.deepEqual(metrics,['1','0','0']);
+                await page.close();
+              }
+            }finally{await browser.close()}
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          JS
