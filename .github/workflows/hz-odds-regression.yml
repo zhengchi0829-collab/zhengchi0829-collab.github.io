@@ -1,0 +1,46 @@
+name: Hz odds offline regression
+on:
+  pull_request:
+    paths:
+      - 'hz-sports-odds/server.py'
+      - 'hz-sports/odds-live.js'
+      - '.github/workflows/hz-odds-regression.yml'
+  push:
+    branches: ['fix/website-odds-freshness-20261203']
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check scripts and freshness without provider requests
+        run: |
+          python -m py_compile hz-sports-odds/server.py
+          node --check hz-sports/odds-live.js
+          python - <<'PY'
+          import sys
+          from datetime import datetime, timezone, timedelta
+          sys.path.insert(0, 'hz-sports-odds')
+          from server import fresh_snapshot
+          now = datetime(2026, 12, 4, 6, tzinfo=timezone.utc)
+          for mins, expected in [(0, True), (90, True), (91, False), (-5, True), (-6, False)]:
+              assert fresh_snapshot({'day':'2026-12-04','captured_at':(now-timedelta(minutes=mins)).isoformat()}, now) == expected
+          for invalid in [{'day':'2026-12-03','captured_at':now.isoformat()}, {'day':'2026-12-04','captured_at':'2026-12-04T06:00:00'}, {'day':'2026-12-04','captured_at':None}, {'day':'2026-12-04','captured_at':now.isoformat(),'status':'stale'}, {}]:
+              assert not fresh_snapshot(invalid, now)
+          PY
+          node <<'JS'
+          const fs=require('node:fs'), assert=require('node:assert/strict');
+          const s=fs.readFileSync('hz-sports/odds-live.js','utf8');
+          const src=s.slice(s.indexOf('const SNAPSHOT_MAX_AGE_MS='),s.indexOf('async function getSnapshot'));
+          const f=new Function('todayTW',src+';return freshSnapshotTime')(()=> '2026-12-04');
+          const n=Date.parse('2026-12-04T06:00:00Z');
+          for(const [v,e] of [['2026-12-04T04:30:00Z',true],['2026-12-04T04:29:59Z',false],['2026-12-04T06:05:00Z',true],['2026-12-04T06:05:01Z',false],['2026-12-04T06:00:00',false],['2026-12-04T14:00:00+08:00',true],[null,false],['invalid',false]])assert.equal(f(v,n),e);
+          JS
