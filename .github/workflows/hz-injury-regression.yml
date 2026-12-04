@@ -1,0 +1,53 @@
+name: Hz injury offline regression
+on:
+  pull_request:
+    paths:
+      - 'hz-sports-odds/refresh_injuries.py'
+      - 'hz-sports/odds-cache-view.js'
+      - '.github/workflows/hz-injury-regression.yml'
+  push:
+    branches: ['fix/injury-report-freshness-20261203']
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate current and historical reports offline
+        run: |
+          python -m py_compile hz-sports-odds/refresh_injuries.py
+          node --check hz-sports/odds-cache-view.js
+          python - <<'PY'
+          import sys
+          from datetime import datetime, timezone
+          sys.path.insert(0, 'hz-sports-odds')
+          from refresh_injuries import valid_report
+          year=datetime.now(timezone.utc).year
+          valid_report({'season':{'year':year},'injuries':[]})
+          for report in [{'season':{'year':year-3},'injuries':[]},{'bad':True},{'injuries':[{'bad':True}]}]:
+              try:
+                  valid_report(report)
+              except ValueError:
+                  continue
+              raise AssertionError('Invalid report accepted')
+          PY
+          node <<'JS'
+          const fs=require('node:fs'), assert=require('node:assert/strict');
+          const s=fs.readFileSync('hz-sports/odds-cache-view.js','utf8');
+          const src=s.slice(s.indexOf('const textValue='),s.indexOf('async function json('));
+          const f=new Function('window',src+';return {injuryRows,historicalInjuryDate}')({});
+          const y=new Date().getUTCFullYear();
+          assert.throws(()=>f.injuryRows({season:{year:y-3},injuries:[]}),/OUTDATED_INJURY_SEASON/);
+          assert.deepEqual(f.injuryRows({season:{year:y},injuries:[]}),[]);
+          const rows=f.injuryRows({season:{year:y},injuries:[{athlete:{id:'fixture',displayName:'Synthetic fixture'},status:'Out',date:new Date(Date.now()-366*86400000).toISOString()}]});
+          assert.equal(rows[0].status.kind,'');
+          assert.equal(f.historicalInjuryDate(new Date().toISOString()),false);
+          JS
