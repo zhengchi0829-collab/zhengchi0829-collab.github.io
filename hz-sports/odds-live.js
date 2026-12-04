@@ -139,6 +139,7 @@ const sportMap=Object.fromEntries(leagues.map(x=>[x[2],x[0]]));
 const todayTW=()=>new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Taipei",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
 const SNAPSHOT_MAX_AGE_MS=90*60000;
 function freshSnapshotTime(value,now=Date.now()){
+ if(typeof value!=="string"||!/(?:Z|[+-]\d{2}:\d{2})$/i.test(value))return false;
  const captured=Date.parse(value);
  return Number.isFinite(captured)&&captured<=now+300000&&now-captured<=SNAPSHOT_MAX_AGE_MS;
 }
@@ -248,12 +249,12 @@ async function loadOdds(force=false){
  const disclaimer='<p class="subtle">各場依日期與主客隊核對來源；快取與來源報價分開呈現，不推算缺少的價格。</p>';
  const stillSelected=()=>id===oddsRequest&&$league.value===lg&&$match.value===selected;
  refreshBusy(true);
- if(!force||!$detail.innerHTML)$detail.innerHTML=fixture+'<div class="hz-odds-no-data">查詢該場來源盤口中…</div>';
+ $detail.innerHTML=fixture+'<div class="hz-odds-no-data">查詢該場來源盤口中…</div>';
  status((force?"正在更新本場賠率：":"正在查詢：")+label(e));
  try{
  let fallback=!force&&e.sourceRow?rowValues(e.sourceRow,e.capturedAt):null;
  const drawFallback=()=>{
-   if(force||!stillSelected()||!priceCount(fallback))return;
+   if(force||!stillSelected()||!priceCount(fallback)||!freshSnapshotTime(fallback.capturedAt))return;
    $detail.innerHTML=fixture+marketHTML(fallback,e,true)+disclaimer;
    status("已顯示公開快照，正在查詢本場獨立盤口。");
  };
