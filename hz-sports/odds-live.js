@@ -137,14 +137,19 @@ let snapshotCache=null,snapshotLoadedAt=0,snapshotPromise=null;
 const labelMap=Object.fromEntries(leagues.map(x=>[x[2],x[1]]));
 const sportMap=Object.fromEntries(leagues.map(x=>[x[2],x[0]]));
 const todayTW=()=>new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Taipei",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+const SNAPSHOT_MAX_AGE_MS=90*60000;
+function freshSnapshotTime(value,now=Date.now()){
+ if(typeof value!=="string"||!/(?:Z|[+-]\d{2}:\d{2})$/i.test(value))return false;
+ const captured=Date.parse(value);
+ return Number.isFinite(captured)&&captured<=now+300000&&now-captured<=SNAPSHOT_MAX_AGE_MS;
+}
 function validateSnapshot(data){
- const captured=Date.parse(data?.captured_at);
- if(!data||data.day!==todayTW()||!data.leagues||typeof data.leagues!=="object"||Array.isArray(data.leagues)||!Number.isFinite(captured)||captured>Date.now()+300000)throw Error("SNAPSHOT_STALE_OR_INVALID");
+ if(!data||data.day!==todayTW()||!data.leagues||typeof data.leagues!=="object"||Array.isArray(data.leagues)||data.status==="stale"||!freshSnapshotTime(data.captured_at))throw Error("SNAPSHOT_STALE_OR_INVALID");
  return {...data,status:"ok"};
 }
 async function getSnapshot(force=false){
  const now=Date.now();
- if(!force&&snapshotCache?.day===todayTW()&&now-snapshotLoadedAt<120000)return snapshotCache;
+ if(!force&&snapshotCache?.day===todayTW()&&now-snapshotLoadedAt<120000&&freshSnapshotTime(snapshotCache.captured_at,now))return snapshotCache;
  if(snapshotPromise)return snapshotPromise;
  snapshotPromise=(async()=>{let data;
  try{data=validateSnapshot(await fetchJSON(snapshotRaw,9000))}catch(err){data=validateSnapshot(await fetchJSON(snapshotBackend,12000))}
@@ -159,7 +164,7 @@ function renderMatchOptions(){
  if(available>=0)$match.value=String(available);
 }
 const validPrice=x=>x!==null&&x!==undefined&&x!==""&&Number.isFinite(Number(x))&&Number(x)>1?Number(x).toFixed(Number(x)<1.005?4:2):null;
-function rowValues(row,capturedAt){if(!row)return null;
+function rowValues(row,capturedAt){if(!row||!freshSnapshotTime(capturedAt))return null;
  const vals={provider:row.provider||"第三方來源快取（非官方即時賠率）",capturedAt,sourceUrl:row.source,awayML:validPrice(row.away_price),homeML:validPrice(row.home_price),drawML:validPrice(row.draw_price),
  awaySpread:row.spread===null||row.spread===undefined?null:-Number(row.spread),homeSpread:row.spread,
  awaySpreadOdds:validPrice(row.spread_away_price),homeSpreadOdds:validPrice(row.spread_home_price),total:row.total,overOdds:validPrice(row.over_price),underOdds:validPrice(row.under_price)};
@@ -182,10 +187,10 @@ async function loadSnapshotMatches(id,sport){
  renderMatchOptions();
  if(games.length){status("已從來源讀取 "+games.length+" 場未開賽盤口。");loadOdds()}
  else{status("來源沒有此球類未開賽的有效價格。");$detail.innerHTML='<div class="hz-odds-no-data">本次來源未提供盤口，不代表實際沒有比賽。</div>'}
- }catch(err){if(id!==request)return;$match.innerHTML='<option value="">賠率來源無法讀取</option>';refreshBusy(false);status("第三方來源連線失敗或資料不是今日更新。");$detail.innerHTML='<div class="hz-odds-no-data">無法取得來源資料。</div>'}
+ }catch(err){if(id!==request)return;$match.innerHTML='<option value="">賠率來源無法讀取</option>';refreshBusy(false);status("第三方來源連線失敗或快照已過期（超過90分鐘）。");$detail.innerHTML='<div class="hz-odds-no-data">無法取得來源資料。</div>'}
 }
 async function snapshotOdds(event,league,force=false){
- if(event.sourceRow&&!force)return rowValues(event.sourceRow,event.capturedAt);
+ if(event.sourceRow&&!force){const value=rowValues(event.sourceRow,event.capturedAt);if(value)return value;}
  const data=await getSnapshot(force).catch(()=>null);if(!data)return null;
  const {away:a,home:h}=matchTeams(event);
  if(!a||!h)return null;
@@ -244,12 +249,12 @@ async function loadOdds(force=false){
  const disclaimer='<p class="subtle">各場依日期與主客隊核對來源；快取與來源報價分開呈現，不推算缺少的價格。</p>';
  const stillSelected=()=>id===oddsRequest&&$league.value===lg&&$match.value===selected;
  refreshBusy(true);
- if(!force||!$detail.innerHTML)$detail.innerHTML=fixture+'<div class="hz-odds-no-data">查詢該場來源盤口中…</div>';
+ $detail.innerHTML=fixture+'<div class="hz-odds-no-data">查詢該場來源盤口中…</div>';
  status((force?"正在更新本場賠率：":"正在查詢：")+label(e));
  try{
  let fallback=!force&&e.sourceRow?rowValues(e.sourceRow,e.capturedAt):null;
  const drawFallback=()=>{
-   if(force||!stillSelected()||!priceCount(fallback))return;
+   if(force||!stillSelected()||!priceCount(fallback)||!freshSnapshotTime(fallback.capturedAt))return;
    $detail.innerHTML=fixture+marketHTML(fallback,e,true)+disclaimer;
    status("已顯示公開快照，正在查詢本場獨立盤口。");
  };
@@ -261,7 +266,7 @@ async function loadOdds(force=false){
  const cacheDraw=cache.then(v=>{if(!fallback&&priceCount(v)){fallback=v;drawFallback()}return v});
  const [live]=await Promise.all([lookup,cacheDraw]);
  if(!stillSelected())return;
- const primary=marketHTML(live,e),ref=marketHTML(fallback,e,true);
+ const primary=marketHTML(live,e),ref=marketHTML(fallback&&freshSnapshotTime(fallback.capturedAt)?fallback:null,e,true);
  if(primary){
    $detail.innerHTML=fixture+primary+(ref?'<div style="margin-top:16px"><strong>公開參考快照（非即時）</strong>'+ref+'</div>':'')+disclaimer;
    status("已取得本場來源盤口；不同來源分開顯示。");
