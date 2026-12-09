@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/hz-injury-refresh.yml'
+      - 'hz-sports-odds/refresh_injuries.py'
 permissions:
   contents: write
 concurrency:
@@ -40,6 +41,8 @@ jobs:
                   isinstance(x, dict) and x.get("state") == "ok"
                   for x in cache["leagues"].values()
               )
+              if os.environ.get('GITHUB_EVENT_NAME') == 'push' and cache['leagues'].get('football/nfl', {}).get('state') != 'ok':
+                  fresh = False
           except (OSError, ValueError, TypeError, KeyError, AttributeError):
               pass
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
