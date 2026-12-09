@@ -2,7 +2,12 @@ name: Hz Sports daily injury reports
 on:
   schedule:
     - cron: '17 1 * * *'
+    - cron: '37 3 * * *'
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/hz-injury-refresh.yml'
 permissions:
   contents: write
 concurrency:
@@ -14,12 +19,38 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check whether today's public report was already refreshed
+        id: freshness
+        run: |
+          python - <<'PY'
+          import json, os
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+          tz = timezone(timedelta(hours=8))
+          fresh = False
+          try:
+              cache = json.loads(Path("hz-sports/injury-cache.json").read_text(encoding="utf-8"))
+              checked = datetime.fromisoformat(cache["checked_at"])
+              fresh = checked.astimezone(tz).date() == datetime.now(tz).date() and any(
+                  isinstance(x, dict) and x.get("state") == "ok"
+                  for x in cache["leagues"].values()
+              )
+          except (OSError, ValueError, TypeError, KeyError, AttributeError):
+              pass
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write("refresh=" + ("false" if fresh else "true") + "\n")
+          print("Daily report already refreshed" if fresh else "Refresh required")
+          PY
       - name: Read public injury sources
+        if: steps.freshness.outputs.refresh == 'true'
         run: python hz-sports-odds/refresh_injuries.py
       - name: Save verified source report
+        if: steps.freshness.outputs.refresh == 'true'
         run: |
           git config user.name "Hz Sports data refresh"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
