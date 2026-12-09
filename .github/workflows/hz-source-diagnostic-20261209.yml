@@ -1,0 +1,73 @@
+name: Hz public source diagnostics
+on:
+  push:
+    branches: ['diagnostic/injury-sources-20261209']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect public source responses without changing cache
+        run: |
+          python - <<'PY'
+          import sys,json
+          from concurrent.futures import ThreadPoolExecutor
+          from urllib.request import Request,urlopen
+          from urllib.error import HTTPError
+          sys.path.insert(0,'hz-sports-odds')
+          from refresh_injuries import valid_report,BASE
+          def probe(league):
+              url=BASE+league+'/injuries'
+              out={'league':league}
+              try:
+                  with urlopen(Request(url,headers={'Accept':'application/json','User-Agent':'HzSportsInjuryRefresh/1.0'}),timeout=12) as r:
+                      out['http']=r.status
+                      data=json.loads(r.read(5000000))
+                  out['keys']=list(data)[:20] if isinstance(data,dict) else type(data).__name__
+                  if isinstance(data,dict):
+                      season=data.get('season')
+                      out['season']=season.get('year') if isinstance(season,dict) else None
+                      rows=data.get('injuries')
+                      out['rows']=len(rows) if isinstance(rows,list) else type(rows).__name__
+                      if isinstance(rows,list):
+                          shapes={}
+                          for row in rows:
+                              if not isinstance(row,dict): continue
+                              nested=row.get('injuries')
+                              leaf=nested if isinstance(nested,list) else [row]
+                              for item in leaf:
+                                  if not isinstance(item,dict): continue
+                                  try:
+                                      valid_report({'injuries':[item]})
+                                  except Exception:
+                                      athlete=item.get('athlete') or item.get('player') or {}
+                                      key=str(sorted(item.keys()))+' athlete='+str(sorted(athlete.keys()) if isinstance(athlete,dict) else type(athlete).__name__)
+                                      shapes[key]=shapes.get(key,0)+1
+                          out['invalid_shapes']=shapes
+                  try:
+                      valid_report(data)
+                      out['validation']='ok'
+                  except ValueError as e: out['validation']=str(e)
+              except HTTPError as e: out['http']=e.code
+              except Exception as e: out['error']=type(e).__name__
+              return out
+          leagues=['basketball/tpbl','baseball/npb','baseball/kbo','baseball/cpbl','baseball/milb','hockey/ahl','football/nfl','football/cfl']
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              for result in pool.map(probe,leagues): print(json.dumps(result,ensure_ascii=False))
+          PY
+      - name: Check public website routes
+        run: |
+          python - <<'PY'
+          from urllib.request import urlopen
+          from concurrent.futures import ThreadPoolExecutor
+          base='https://hz-sports-ai.onrender.com'
+          def check(path):
+              try:
+                  with urlopen(base+path,timeout=20) as r: print(path,r.status,r.headers.get('Content-Type'))
+              except Exception as e: print(path,type(e).__name__,getattr(e,'code',''))
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              list(pool.map(check,['/','/sports-ai/','/predictions/','/nba/','/mlb/','/football/','/nhl/','/nfl/','/injuries/','/robots.txt','/sitemap.xml']))
+          PY
