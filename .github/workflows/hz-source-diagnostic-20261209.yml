@@ -93,3 +93,19 @@ jobs:
                       print('TABLE_HEADERS',re.findall(r'<th[^>]*>(.*?)</th>',html,re.I|re.S)[:10])
               except Exception as e: print('PROBE_ERROR',url,type(e).__name__,getattr(e,'code',''))
           PY
+      - name: Check bounded complete NFL response
+        run: |
+          python - <<'PY'
+          import sys,json
+          from urllib.request import urlopen,Request
+          sys.path.insert(0,'hz-sports-odds')
+          from refresh_injuries import valid_report,BASE
+          cap=20_000_000
+          with urlopen(Request(BASE+'football/nfl/injuries',headers={'Accept':'application/json','User-Agent':'HzSportsInjuryRefresh/1.0'}),timeout=25) as r:
+              raw=r.read(cap+1)
+          print('NFL_FULL_BYTES',len(raw))
+          assert len(raw)<=cap,'NFL exceeds bounded cap'
+          d=json.loads(raw)
+          valid_report(d)
+          print('NFL_VALIDATED',d.get('season'),len(d.get('injuries',[])))
+          PY
