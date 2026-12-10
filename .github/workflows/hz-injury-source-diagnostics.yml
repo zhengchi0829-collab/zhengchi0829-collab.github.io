@@ -11,6 +11,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
+      - name: Install isolated browser
+        run: |
+          npm install --no-save --no-package-lock playwright
+          npx playwright install --with-deps chromium
+      - name: Inspect rendered TPBL report
+        run: |
+          node <<'JS'
+          const {chromium}=require('playwright');
+          (async()=>{const b=await chromium.launch({headless:true});try{const p=await b.newPage();p.on('response',async r=>{if(r.request().resourceType()==='fetch'||r.request().resourceType()==='xhr'){const u=new URL(r.url());if(u.hostname.endsWith('tpbl.basketball'))console.log('TPBL FETCH',r.status(),u.origin+u.pathname);}});await p.goto('https://tpbl.basketball/injuries',{waitUntil:'domcontentloaded',timeout:30000});await p.waitForTimeout(7000);console.log('TPBL RENDERED', (await p.locator('main,article').first().innerText()).slice(0,3500));console.log('TPBL TABLES',await p.locator('table').count());}finally{await b.close()}})().catch(e=>{console.log('TPBL browser inspection:',String(e));});
+          JS
       - name: Inspect public official sources without writing production data
         run: |
           python - <<'PY'
@@ -23,7 +33,10 @@ jobs:
             'cfl_report':'https://cfl.prod.s.cfl.ca/article/cfl-injury-reports-division-finals-presented-by-wegovy',
             'milb_sports':'https://statsapi.mlb.com/api/v1/sports',
             'milb_teams':'https://statsapi.mlb.com/api/v1/teams?sportId=11&season=2026',
-            'milb_roster':'https://statsapi.mlb.com/api/v1/teams/235/roster?rosterType=fullSeason&season=2026',
+            'milb_roster':'https://statsapi.mlb.com/api/v1/teams/235/roster?rosterType=fullRoster&season=2026',
+            'milb_hydrated':'https://statsapi.mlb.com/api/v1/teams?sportId=11&season=2026&hydrate=roster(rosterType=fullRoster)',
+            'npb_hydrated':'https://statsapi.mlb.com/api/v1/teams?sportId=31&season=2026&hydrate=roster(rosterType=fullRoster)',
+            'kbo_hydrated':'https://statsapi.mlb.com/api/v1/teams?sportId=32&season=2026&hydrate=roster(rosterType=fullRoster)',
             'ahl':'https://theahl.com/stats/transactions/all-teams/94',
             'npb':'https://npb.jp/announcement/roster/',
             'kbo':'https://www.koreabaseball.com/Player/Register.aspx',
@@ -48,7 +61,13 @@ jobs:
                               if rows:
                                   info[key+'_count']=len(rows)
                                   if key=='sports': info['sports_ids']=[{'id':x.get('id'),'name':x.get('name')} for x in rows]
-                                  if key=='teams': info['team_ids']=[{'id':x.get('id'),'name':x.get('name')} for x in rows[:3]]
+                                  if key=='teams':
+                                      info['team_ids']=[{'id':x.get('id'),'name':x.get('name')} for x in rows[:3]]
+                                      info['team_keys']=list(rows[0])
+                                      rr=[x.get('roster',{}).get('roster',[]) for x in rows if isinstance(x.get('roster'),dict)]
+                                      info['hydrated_rosters']=len(rr)
+                                      info['roster_sizes']=[len(x) for x in rr]
+                                      info['roster_statuses']=sorted(set(str(p.get('status',{}).get('description')) for x in rr for p in x))
                                   if key=='roster':
                                       info['status_values']=sorted(set(str(x.get('status',{}).get('description')) for x in rows))
                                       info['row_keys']=list(rows[0])
