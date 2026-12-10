@@ -29,7 +29,21 @@ jobs:
           import sys
           from datetime import datetime, timezone
           sys.path.insert(0, 'hz-sports-odds')
-          from refresh_injuries import valid_report
+          from refresh_injuries import valid_report, compact_nfl_report, fetch, MAX_BYTES, NFL_MAX_BYTES
+          from unittest.mock import patch, MagicMock
+          import json
+          assert MAX_BYTES == 5_000_000 and NFL_MAX_BYTES == 20_000_000
+          raw={'season':{'year':datetime.now(timezone.utc).year},'injuries':[{'team':{'id':'6','displayName':'Fixture Team','logos':[{'href':'https://example.org/logo.png'}]},'injuries':[{'athlete':{'id':'123','displayName':'Fixture Player','extra':'x'*6_000_000},'status':'Out','details':{'type':'Leg','returnDate':'2027-01-01'},'date':'2026-12-09'}]}]}
+          body=json.dumps(raw).encode()
+          response=MagicMock(); response.status=200; response.read.side_effect=lambda cap:body[:cap]
+          context=MagicMock(); context.__enter__.return_value=response
+          with patch('refresh_injuries.urlopen',return_value=context):
+              _, nfl=fetch('football/nfl')
+              _, other=fetch('basketball/nba')
+          assert nfl['state']=='ok' and other['state']=='unavailable'
+          assert len(json.dumps(nfl['data']))<2000
+          assert nfl['data']['injuries'][0]['injuries'][0]['athlete']['displayName']=='Fixture Player'
+          assert nfl['data']['injuries'][0]['injuries'][0]['details']['returnDate']=='2027-01-01'
           year=datetime.now(timezone.utc).year
           valid_report({'season':{'year':year},'injuries':[]})
           for report in [{'season':{'year':year-3},'injuries':[]},{'bad':True},{'injuries':[{'bad':True}]}]:
