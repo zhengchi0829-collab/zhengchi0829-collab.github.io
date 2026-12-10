@@ -1,0 +1,66 @@
+name: Hz official injury source diagnostics
+on:
+  push:
+    branches: ['fix/injury-official-sources-20261210']
+    paths: ['.github/workflows/hz-injury-source-diagnostics.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Inspect public official sources without writing production data
+        run: |
+          python - <<'PY'
+          import json, re, urllib.request, urllib.error
+          from concurrent.futures import ThreadPoolExecutor
+          urls={
+            'tpbl':'https://tpbl.basketball/injuries',
+            'tpbl_robots':'https://tpbl.basketball/robots.txt',
+            'cfl':'https://www.cfl.ca/',
+            'cfl_report':'https://cfl.prod.s.cfl.ca/article/cfl-injury-reports-division-finals-presented-by-wegovy',
+            'milb_sports':'https://statsapi.mlb.com/api/v1/sports',
+            'milb_teams':'https://statsapi.mlb.com/api/v1/teams?sportId=11&season=2026',
+            'milb_roster':'https://statsapi.mlb.com/api/v1/teams/235/roster?rosterType=fullSeason&season=2026',
+            'ahl':'https://theahl.com/stats/transactions/all-teams/94',
+            'npb':'https://npb.jp/announcement/roster/',
+            'kbo':'https://www.koreabaseball.com/Player/Register.aspx',
+            'cpbl':'https://www.cpbl.com.tw/player/trans'
+          }
+          def check(item):
+              name,url=item
+              try:
+                  req=urllib.request.Request(url,headers={'User-Agent':'HzSportsSourceCheck/1.0','Accept':'application/json,text/html,text/plain'})
+                  with urllib.request.urlopen(req,timeout=15) as r:
+                      data=r.read(2_000_001)
+                      info={'source':name,'http':r.status,'url':r.geturl(),'type':r.headers.get('Content-Type'),'bytes':len(data)}
+                  if len(data)>2_000_000:
+                      info['note']='body capped'
+                  else:
+                      t=data.decode('utf-8','replace')
+                      try:
+                          j=json.loads(t)
+                          info['keys']=list(j) if isinstance(j,dict) else ['array']
+                          for key in ('sports','teams','roster'):
+                              rows=j.get(key,[]) if isinstance(j,dict) else []
+                              if rows:
+                                  info[key+'_count']=len(rows)
+                                  if key=='sports': info['sports_ids']=[{'id':x.get('id'),'name':x.get('name')} for x in rows]
+                                  if key=='teams': info['team_ids']=[{'id':x.get('id'),'name':x.get('name')} for x in rows[:3]]
+                                  if key=='roster':
+                                      info['status_values']=sorted(set(str(x.get('status',{}).get('description')) for x in rows))
+                                      info['row_keys']=list(rows[0])
+                      except ValueError:
+                          info['title']=re.findall(r'<title[^>]*>(.*?)</title>',t,re.I|re.S)[:1]
+                          info['scripts']=re.findall(r'<script[^>]+src=["\']([^"\']+)["\']',t,re.I)[:20]
+                          info['markers']={s:t.lower().count(s.lower()) for s in ['injuries','傷病','傷勢','Out','Questionable','Game Status','__NEXT_DATA__','__NUXT__','table']}
+                          if name=='tpbl_robots': info['robots']=t[:3000]
+                          if name=='tpbl': info['injury_context']=[t[max(0,m.start()-60):m.start()+140] for m in list(re.finditer('傷病|injuries',t,re.I))[:5]]
+                  return info
+              except Exception as e:
+                  return {'source':name,'error':type(e).__name__,'detail':str(e)[:200]}
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              for item in pool.map(check,urls.items()): print(json.dumps(item,ensure_ascii=False))
+          PY
