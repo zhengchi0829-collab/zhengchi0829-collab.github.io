@@ -80,9 +80,18 @@ jobs:
             try {
               for(const viewport of [{width:1280,height:800},{width:390,height:844}]){
                 const page=await browser.newPage({viewport});
-                let snapshotAge=10;
+                let snapshotAge=10, nflLiveRequests=0, localCacheRequests=0, remoteCacheRequests=0, localCacheMode='fresh';
+                const report=(player,age=10)=>({leagues:{'football/nfl':{state:'ok',captured_at:new Date(Date.now()-age*60000).toISOString(),data:{season:{year:new Date().getUTCFullYear()},injuries:[{athlete:{id:'nfl-fixture',displayName:player},status:'Questionable',date:new Date().toISOString()}]}}}});
                 await page.route('**/*',async route=>{
                   const u=new URL(route.request().url());
+                  if(u.pathname.endsWith('/injury-cache.json')){
+                    if(u.hostname==='127.0.0.1'){
+                      localCacheRequests++;
+                      return route.fulfill({json:localCacheMode==='fresh'?report('NFL Local Fixture'):localCacheMode==='stale'?report('NFL Stale Fixture',1500):{leagues:{}}});
+                    }
+                    remoteCacheRequests++;
+                    return route.fulfill({json:report('NFL Remote Fixture')});
+                  }
                   if(u.hostname==='127.0.0.1')return route.continue();
                   if(route.request().resourceType()==='image'||route.request().resourceType()==='font'||route.request().resourceType()==='stylesheet')return route.abort();
                   const target=u.searchParams.get('url')||u.href;
@@ -90,6 +99,7 @@ jobs:
                     const now=Date.now(),day=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now));
                     return route.fulfill({json:{day,captured_at:new Date(now-snapshotAge*60000).toISOString(),leagues:{NBA:[{event_id:'fixture',home:'Synthetic Home',away:'Synthetic Away',start:new Date(now+86400000).toISOString(),home_price:1.91,away_price:1.92}]}}});
                   }
+                  if(target.includes('football/nfl/injuries'))nflLiveRequests++;
                   if(target.includes('/injuries'))return route.fulfill({json:{season:{year:new Date().getUTCFullYear()},injuries:[{athlete:{id:'fixture',displayName:'Synthetic Player'},status:'Out',date:new Date(Date.now()-366*86400000).toISOString()}]}});
                   return route.fulfill({json:{events:[],teams:[],items:[]}});
                 });
@@ -101,6 +111,20 @@ jobs:
                 assert.ok((await page.locator('#hz-injury-results').textContent()).includes('舊紀錄・現況待確認'));
                 const metrics=await page.locator('#hz-injury-kpis .hz-r-metric strong').allTextContents();
                 assert.deepEqual(metrics,['1','0','0']);
+                await page.locator('#hz-injury-sport').selectOption('美式足球');
+                await page.locator('#hz-injury-league').selectOption('football/nfl');
+                await page.waitForFunction(()=>document.querySelector('#hz-injury-results')?.textContent.includes('NFL Local Fixture'));
+                await page.waitForFunction(()=>!document.querySelector('#hz-injury-refresh').disabled);
+                assert.equal(nflLiveRequests,0);
+                assert.ok(localCacheRequests>0);
+                assert.equal(remoteCacheRequests,0);
+                for(const mode of ['missing','stale']){
+                  localCacheMode=mode;
+                  await page.locator('#hz-injury-refresh').click();
+                  await page.waitForFunction(()=>document.querySelector('#hz-injury-results')?.textContent.includes('NFL Remote Fixture')&&!document.querySelector('#hz-injury-refresh').disabled);
+                  assert.equal(nflLiveRequests,0);
+                }
+                assert.equal(remoteCacheRequests,2);
                 await page.close();
               }
             }finally{await browser.close()}

@@ -165,12 +165,19 @@ let injuryReq=0,injuryData=[],injuryReady=false,injuryReadAt=null,injurySource="
 const taipeiDay=()=>new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Taipei",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
 async function dailyInjuryReport(league){
  const url="https://raw.githubusercontent.com/zhengchi0829-collab/zhengchi0829-collab.github.io/main/hz-sports/injury-cache.json";
- let data;
- try{data=await json(url,8000)}catch(e){data=await json("./injury-cache.json",5000)}
- const entry=data?.leagues?.[league];
- if(!entry||!["ok","stale"].includes(entry.state)||!entry.data||!Number.isFinite(Date.parse(entry.captured_at))||Date.parse(entry.captured_at)>Date.now()+300000)throw Error("NO_VALID_DAILY_REPORT");
- const stale=entry.state==="stale"||Date.now()-Date.parse(entry.captured_at)>86400000;
- return {rows:injuryRows(entry.data),capturedAt:entry.captured_at,state:stale?"stale":"daily"};
+ let best=null;
+ for(const [endpoint,timeout] of [["./injury-cache.json",5000],[url,8000]]){
+   try{
+     const data=await json(endpoint,timeout),entry=data?.leagues?.[league],stamp=Date.parse(entry?.captured_at);
+     if(!entry||!["ok","stale"].includes(entry.state)||!entry.data||!Number.isFinite(stamp)||stamp>Date.now()+300000)continue;
+     const stale=entry.state==="stale"||Date.now()-stamp>86400000;
+     const report={rows:injuryRows(entry.data),capturedAt:entry.captured_at,state:stale?"stale":"daily"};
+     if(!stale)return report;
+     if(!best||stamp>Date.parse(best.capturedAt))best=report;
+   }catch(e){/* Check the other published cache before reporting failure. */}
+ }
+ if(best)return best;
+ throw Error("NO_VALID_DAILY_REPORT");
 }
 function injuryCards(rows){
  return '<div class="hz-injury-mobile"><h3>球員傷停明細</h3>'+rows.map(r=>{
@@ -196,9 +203,16 @@ async function loadInjuries(){
  $("hz-injury-results").innerHTML=info("查詢來源資料中…");
  try{
  if(pendingSources.has(lg)){$("hz-injury-status").textContent="此聯賽資料來源尚未接通。";$("hz-injury-results").innerHTML=info("尚未驗證公開傷停來源，不能判定球員是否受傷。");return;}
- let report;
- try{const data=await source(lg+"/injuries");report={rows:injuryRows(data),capturedAt:new Date().toISOString(),state:"live"}}
- catch(e){report=await dailyInjuryReport(lg)}
+ let report,cached=null;
+ // NFL's raw source is large; use the verified compact daily report first.
+ if(lg==="football/nfl"){
+   try{cached=await dailyInjuryReport(lg)}catch(e){}
+   if(cached?.state==="daily")report=cached;
+ }
+ if(!report){
+   try{const data=await source(lg+"/injuries");report={rows:injuryRows(data),capturedAt:new Date().toISOString(),state:"live"}}
+   catch(e){report=cached||await dailyInjuryReport(lg)}
+ }
  if(id!==injuryReq)return;
  injuryData=report.rows;injuryReadAt=report.capturedAt;injuryCacheState=report.state;injurySource=base+lg+"/injuries";
  const teams=[...new Set(injuryData.map(r=>r.team))].sort((a,b)=>a.localeCompare(b,"zh-Hant"));
