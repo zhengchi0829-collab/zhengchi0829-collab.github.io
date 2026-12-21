@@ -4,6 +4,7 @@ on:
     paths:
       - 'hz-sports-odds/server.py'
       - 'hz-sports/odds-live.js'
+      - 'hz-sports/index.html'
       - '.github/workflows/hz-odds-regression.yml'
   push:
     branches: ['fix/website-odds-freshness-20261203']
@@ -87,5 +88,65 @@ jobs:
                 await page.close();
               }
             }finally{await browser.close()}
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          JS
+
+      - name: Verify Taipei fixture periods and status in desktop and mobile Chromium
+        run: |
+          python -m http.server 8766 --bind 127.0.0.1 --directory hz-sports > /tmp/hz-fixture.log 2>&1 &
+          node <<'JS'
+          const {chromium}=require('playwright');
+          const assert=require('node:assert/strict');
+          const makeEvent=(id,date,state)=>({
+            id,date,status:{type:{state}},
+            competitions:[{competitors:[
+              {homeAway:'away',score:'101',team:{id:'1',displayName:'Fixture Away '+id}},
+              {homeAway:'home',score:'99',team:{id:'2',displayName:'Fixture Home '+id}}
+            ]}]
+          });
+          const fixtures=[
+            makeEvent('previous','2026-12-20T15:59:59Z','post'),
+            makeEvent('today-final','2026-12-20T16:00:00Z','post'),
+            makeEvent('today-live','2026-12-21T07:00:00Z','in'),
+            makeEvent('today-later','2026-12-21T15:59:59Z','pre'),
+            makeEvent('tomorrow','2026-12-21T16:00:00Z','pre'),
+            makeEvent('last-seven','2026-12-28T15:59:59Z','pre'),
+            makeEvent('eighth-day','2026-12-28T16:00:00Z','pre'),
+            makeEvent('last-fourteen','2027-01-04T15:59:59Z','pre'),
+            makeEvent('after-fourteen','2027-01-04T16:00:00Z','pre')
+          ];
+          (async()=>{
+            const browser=await chromium.launch({headless:true});
+            try {
+              for(const viewport of [{width:1280,height:800},{width:390,height:844}]){
+                const page=await browser.newPage({viewport});
+                await page.clock.setFixedTime(new Date('2026-12-21T08:00:00Z'));
+                await page.route('**/*',async route=>{
+                  const u=new URL(route.request().url());
+                  if(u.hostname==='127.0.0.1')return route.continue();
+                  if(['image','font','stylesheet'].includes(route.request().resourceType()))return route.abort();
+                  const target=u.searchParams.get('url')||u.href;
+                  if(target.includes('/basketball/nba/scoreboard'))return route.fulfill({json:{events:fixtures}});
+                  return route.fulfill({json:{events:[],teams:[],items:[]}});
+                });
+                await page.goto('http://127.0.0.1:8766/#fixtures',{waitUntil:'domcontentloaded'});
+                await page.locator('[data-pick-sport="籃球"]').click();
+                await page.locator('[data-pick-league="basketball/nba"]').click();
+                const rows=page.locator('#fixture-result tbody tr:not(.detail)');
+                const check=async (n,dates)=>{
+                  await page.waitForFunction(n=>document.querySelectorAll('#fixture-result tbody tr:not(.detail)').length===n,n);
+                  const text=await rows.locator('td.time').allTextContents();
+                  assert.deepEqual(text.map(x=>x.slice(0,5)),dates);
+                };
+                await check(2,['12/22','12/28']);
+                await page.locator('#fixture-days').selectOption('1');
+                await check(3,['12/21','12/21','12/21']);
+                assert.match(await rows.nth(0).innerText(),/已完賽.*101:99/s);
+                assert.match(await rows.nth(1).innerText(),/進行中/);
+                await page.locator('#fixture-days').selectOption('14');
+                await check(4,['12/22','12/28','12/29','01/04']);
+                await page.close();
+              }
+            } finally {await browser.close()}
           })().catch(e=>{console.error(e);process.exitCode=1});
           JS
