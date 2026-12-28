@@ -1,0 +1,79 @@
+name: Independent sports website health
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/hz-sports-independent-health.yml'
+permissions:
+  contents: read
+concurrency:
+  group: hz-sports-independent-health
+  cancel-in-progress: false
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Verify public website and read-only cached API
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, time, urllib.request, urllib.error, os
+          checks = [
+              ("Homepage", "https://hz-sports-ai.onrender.com/", "html"),
+              ("Robots", "https://hz-sports-ai.onrender.com/robots.txt", "robots"),
+              ("Sitemap", "https://hz-sports-ai.onrender.com/sitemap.xml", "xml"),
+              ("Backend health", "https://hz-sports-odds.onrender.com/health", "health"),
+              ("Cached odds", "https://hz-sports-odds.onrender.com/api/odds-snapshot", "odds"),
+          ]
+          failures = []
+          lines = ["## Independent sports website checks", "", "| Check | Result |", "|---|---|"]
+          for name, url, kind in checks:
+              error = None
+              for attempt in range(2):
+                  try:
+                      req = urllib.request.Request(url, headers={"User-Agent":"HzSportsHealth/1.0"})
+                      with urllib.request.urlopen(req, timeout=75) as response:
+                          if response.status != 200:
+                              raise ValueError("HTTP " + str(response.status))
+                          body = response.read(8_000_001)
+                      if len(body) > 8_000_000:
+                          raise ValueError("Unexpected oversized response")
+                      if kind == "html" and b"<html" not in body.lower():
+                          raise ValueError("Not an HTML page")
+                      if kind == "robots" and b"user-agent" not in body.lower():
+                          raise ValueError("Invalid robots file")
+                      if kind == "xml":
+                          import xml.etree.ElementTree as ET
+                          root = ET.fromstring(body)
+                          if root.tag.split("}")[-1] not in ("urlset", "sitemapindex"):
+                              raise ValueError("Invalid sitemap")
+                      if kind in ("health", "odds"):
+                          data = json.loads(body)
+                          if kind == "health" and data.get("status") != "ok":
+                              raise ValueError("Backend not healthy")
+                          if kind == "odds":
+                              if data.get("status") in ("stale", "error", "unavailable"):
+                                  raise ValueError("Cached odds status: " + data["status"])
+                              if not isinstance(data.get("leagues"), dict) or not data["leagues"]:
+                                  raise ValueError("Cached odds unavailable; not evidence of no games")
+                      error = None
+                      break
+                  except Exception as exc:
+                      error = str(exc)
+                      if attempt == 0:
+                          time.sleep(5)
+              if error:
+                  failures.append(name)
+                  print(f"::error::{name}: {error}")
+                  lines.append(f"| {name} | FAIL |")
+              else:
+                  lines.append(f"| {name} | PASS |")
+          lines += ["", "Scope: HTTP and cached data only. Browser interaction, live predictions and injuries are not verified. No live odds provider calls."]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("\n".join(lines) + "\n")
+          if failures:
+              raise SystemExit("Failed: " + ", ".join(failures))
+          PY

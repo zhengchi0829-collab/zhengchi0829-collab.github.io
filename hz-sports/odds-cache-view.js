@@ -87,6 +87,7 @@ function translateInjuryField(value){
  return [...new Set(translations)].join("・");
 }
 function chineseInjury(r){
+ if(r.officialReason)return r.officialReason;
  const structured=[r.injurySide,r.injuryLocation,r.injuryType].filter(Boolean);
  const translated=structured.map(translateInjuryField);
  const known=[...new Set(translated.filter(Boolean))];
@@ -139,12 +140,39 @@ function injuryRows(data){
    const injuryType=textValue(details.type),injuryLocation=textValue(details.location),injurySide=textValue(details.side);
    const injury=[injuryType,injuryLocation,injurySide].filter(Boolean).join(" · ");
    const comment=textValue(entry.shortComment||entry.longComment||entry.description||injury);
-   rows.push({id,player:playerName,team:teamName,teamObj:t,status:st,injury,injuryType,injuryLocation,injurySide,comment,date:textValue(entry.date||entry.updated),returnDate:textValue(details.returnDate||entry.returnDate)});
+    rows.push({id,player:playerName,team:teamName,teamObj:t,status:st,injury,injuryType,injuryLocation,injurySide,comment,officialReason:data.provider==="tpbl"?comment:"",date:textValue(entry.date||entry.updated),returnDate:textValue(details.returnDate||entry.returnDate)});
  };
  for(const entry of top)walk(entry,null,null,0);
  if(!recognized||top.length>0&&!rows.length&&top.some(x=>!Array.isArray(x?.injuries)||x.injuries.length>0))throw Error("UNKNOWN_INJURY_FORMAT");
  return rows;
 }
+ const tpblReports="https://api.tpbl.basketball/api/injury-reports",tpblSource="https://tpbl.basketball/injuries";
+ const tpblStatuses={OUT:"Out",Q:"Questionable",QUESTIONABLE:"Questionable",P:"Probable",PROBABLE:"Probable",GTD:"Game Time Decision"};
+ function tpblWindow(from,through,day){
+  const valid=v=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+  return valid(from)&&valid(through)&&valid(day)&&from<=day&&day<=through&&Date.parse(through)-Date.parse(from)<=7*86400000;
+ }
+ function tpblPeriod(r,day){return Number.isInteger(r?.id)&&r.id>0&&r.season?.status==="IN_PROGRESS"&&tpblWindow(r.starts_on,r.ends_on,day)}
+ function tpblSelect(payload,day){
+  if(!Array.isArray(payload?.result))throw Error("INVALID_TPBL_LIST");
+  const matches=payload.result.filter(r=>tpblPeriod(r,day));
+  if(!matches.length)throw Error("NO_CURRENT_TPBL_REPORT");
+  if(matches.length!==1)throw Error("AMBIGUOUS_TPBL_REPORT");return matches[0];
+ }
+ function tpblNormalize(payload,period,day){
+  const r=payload?.result;
+  if(!tpblPeriod(r,day)||["id","starts_on","ends_on","season_id"].some(k=>r[k]!==period[k])||!Array.isArray(r.teams)||r.teams.length!==7)throw Error("INVALID_TPBL_REPORT");
+  const ids=new Set(),groups=r.teams.map(t=>{
+   if(!Number.isInteger(t?.id)||ids.has(t.id)||typeof t.name!=="string"||!t.name.trim()||!Array.isArray(t.injuries))throw Error("INVALID_TPBL_TEAM");ids.add(t.id);
+   const team={id:"tpbl-"+String(t.id),displayName:t.name};if(typeof t.meta?.logo==="string"&&t.meta.logo.startsWith("https://assets.tpbl.basketball/"))team.logo=t.meta.logo;
+   return {team,injuries:t.injuries.map(e=>{
+    const p=e?.player,status=tpblStatuses[String(e?.status??"").toUpperCase()];
+    if(!status||!Number.isInteger(e.id)||!Number.isInteger(p?.id)||typeof p.name!=="string"||!p.name.trim())throw Error("INVALID_TPBL_RECORD");
+    return {id:String(e.id),athlete:{id:String(p.id),displayName:p.name},status,shortComment:[e.reason_category_label,e.reason_note].filter(x=>typeof x==="string"&&x.trim()).join("｜")};
+   })};
+  });
+  return {provider:"tpbl",report_name:r.name||"",valid_from:r.starts_on,valid_through:r.ends_on,injuries:groups};
+ }
 async function json(url,ms=8500){
  const c=new AbortController(),timer=setTimeout(()=>c.abort(),ms);
  try{const r=await fetch(url,{signal:c.signal,cache:"no-store",credentials:"omit"});if(!r.ok)throw Error("HTTP "+r.status);return await r.json()}finally{clearTimeout(timer)}
@@ -161,7 +189,7 @@ function fillLeagues(prefix){
 function table(head,body){
  return '<div class="hz-r-scroll"><table class="hz-r-table"><thead><tr>'+head.map(x=>'<th>'+esc(x)+'</th>').join("")+'</tr></thead><tbody>'+body+'</tbody></table></div>';
 }
-let injuryReq=0,injuryData=[],injuryReady=false,injuryReadAt=null,injurySource="",injuryCacheState="",injuryCheckedDay="",injuryLoading=false;
+ let injuryReq=0,injuryData=[],injuryReady=false,injuryReadAt=null,injurySource="",injurySourceLabel="ESPN 公開傷停報告",injuryPeriod="",injuryCacheState="",injuryCheckedDay="",injuryLoading=false;
 const taipeiDay=()=>new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Taipei",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
 async function dailyInjuryReport(league){
  const url="https://raw.githubusercontent.com/zhengchi0829-collab/zhengchi0829-collab.github.io/main/hz-sports/injury-cache.json";
@@ -171,7 +199,8 @@ async function dailyInjuryReport(league){
      const data=await json(endpoint,timeout),entry=data?.leagues?.[league],stamp=Date.parse(entry?.captured_at);
      if(!entry||!["ok","stale"].includes(entry.state)||!entry.data||!Number.isFinite(stamp)||stamp>Date.now()+300000)continue;
      const stale=entry.state==="stale"||Date.now()-stamp>86400000;
-     const report={rows:injuryRows(entry.data),capturedAt:entry.captured_at,state:stale?"stale":"daily"};
+      if(league==="basketball/tpbl"&&(entry.data.provider!=="tpbl"||!tpblWindow(entry.data.valid_from,entry.data.valid_through,taipeiDay())))continue;
+      const report={rows:injuryRows(entry.data),capturedAt:entry.captured_at,state:stale?"stale":"daily",period:league==="basketball/tpbl"?entry.data.valid_from+" 至 "+entry.data.valid_through:""};
      if(!stale)return report;
      if(!best||stamp>Date.parse(best.capturedAt))best=report;
    }catch(e){/* Check the other published cache before reporting failure. */}
@@ -189,7 +218,7 @@ function showInjuries(){
  const q=$("hz-injury-search").value.trim().toLowerCase(),team=$("hz-injury-team").value;
  const rows=injuryData.filter(r=>(!team||r.team===team)&&(!q||[r.player,r.team,r.status.label,r.status.raw,r.injury,r.comment,chineseInjury(r)].join(" ").toLowerCase().includes(q)));
  $("hz-injury-kpis").innerHTML=metric("傷停／出賽紀錄",rows.length,"含歷史來源紀錄")+metric("缺陣／傷病名單",rows.filter(r=>r.status.kind==="out").length,"不含現況待確認的舊紀錄")+metric("出賽待定",rows.filter(r=>r.status.kind==="warn").length,"不含現況待確認的舊紀錄");
- const sourceNote='<div class="hz-r-source">資料來源：<a target="_blank" rel="noopener noreferrer" href="'+esc(injurySource)+'">ESPN 公開傷停報告</a>｜讀取時間：'+esc(fmtTime(injuryReadAt))+'（不等於官方發布時間）'+(injuryCacheState==="stale"?"｜上次有效紀錄，今日來源尚未取得":injuryCacheState==="daily"?"｜每日排程快取":"｜本次直接讀取")+'</div>';
+  const sourceNote='<div class="hz-r-source">資料來源：<a target="_blank" rel="noopener noreferrer" href="'+esc(injurySource)+'">'+esc(injurySourceLabel)+'</a>｜讀取時間：'+esc(fmtTime(injuryReadAt))+'（不等於官方發布時間）'+(injuryPeriod?"｜官方適用週期："+esc(injuryPeriod):"")+(injuryCacheState==="stale"?"｜上次有效紀錄，今日來源尚未取得":injuryCacheState==="daily"?"｜每日排程快取":"｜本次直接讀取")+'</div>';
  if(!rows.length){$("hz-injury-results").innerHTML=info(injuryData.length?"沒有符合篩選條件的球員。":"來源本次未列出傷停紀錄，不代表全員健康。")+sourceNote;return}
  $("hz-injury-results").innerHTML=injuryCards(rows)+table(["球員／球隊","出賽狀態","傷病原因（中文）","紀錄日期","預計回歸（來源）"],rows.map(r=>'<tr><td><div class="hz-r-player">'+esc(r.player)+'</div><div class="hz-r-team">'+esc(r.team)+'</div></td><td><span class="hz-r-status '+r.status.kind+'">'+esc(r.status.label)+'</span><small class="hz-r-note">'+esc(r.status.raw)+'</small></td><td>'+injuryReasonHTML(r)+'</td><td>'+esc(fmtTime(r.date))+'</td><td>'+esc(fmtTime(r.returnDate))+'</td></tr>').join(""))+sourceNote;
 }
@@ -204,24 +233,28 @@ async function loadInjuries(){
  try{
  if(pendingSources.has(lg)){$("hz-injury-status").textContent="此聯賽資料來源尚未接通。";$("hz-injury-results").innerHTML=info("尚未驗證公開傷停來源，不能判定球員是否受傷。");return;}
  let report,cached=null;
- // NFL's raw source is large; use the verified compact daily report first.
- if(lg==="football/nfl"){
+  // NFL's raw source is large; TPBL uses an official weekly report. Prefer the validated daily cache.
+  if(lg==="football/nfl"||lg==="basketball/tpbl"){
    try{cached=await dailyInjuryReport(lg)}catch(e){}
    if(cached?.state==="daily")report=cached;
  }
- if(!report){
+  if(!report&&lg==="basketball/tpbl"){
+    try{const day=taipeiDay(),period=tpblSelect(await json(tpblReports),day),data=tpblNormalize(await json(tpblReports+"/"+period.id),period,day);if(!tpblWindow(data.valid_from,data.valid_through,taipeiDay()))throw Error("EXPIRED_TPBL_WEEK");report={rows:injuryRows(data),capturedAt:new Date().toISOString(),state:"live",period:data.valid_from+" 至 "+data.valid_through}}
+    catch(e){if(cached&&e?.message!=="NO_CURRENT_TPBL_REPORT")report=cached;else throw e}
+  }
+  if(!report){
    try{const data=await source(lg+"/injuries");report={rows:injuryRows(data),capturedAt:new Date().toISOString(),state:"live"}}
    catch(e){report=cached||await dailyInjuryReport(lg)}
  }
  if(id!==injuryReq)return;
- injuryData=report.rows;injuryReadAt=report.capturedAt;injuryCacheState=report.state;injurySource=base+lg+"/injuries";
+  injuryData=report.rows;injuryReadAt=report.capturedAt;injuryCacheState=report.state;injurySource=lg==="basketball/tpbl"?tpblSource:base+lg+"/injuries";injurySourceLabel=lg==="basketball/tpbl"?"TPBL 官方傷病週報":"ESPN 公開傷停報告";injuryPeriod=report.period||"";
  const teams=[...new Set(injuryData.map(r=>r.team))].sort((a,b)=>a.localeCompare(b,"zh-Hant"));
  $("hz-injury-team").innerHTML='<option value="">全部球隊</option>'+teams.map(t=>'<option value="'+esc(t)+'">'+esc(t)+'</option>').join("");
  if(teams.includes(selectedTeam))$("hz-injury-team").value=selectedTeam;
  $("hz-injury-status").textContent=(injuryCacheState==="stale"?"即時來源暫不可用，顯示最後有效紀錄。":injuryCacheState==="daily"?"已讀取每日更新快取。":"已直接讀取來源。")+" 共 "+injuryData.length+" 筆傷停／出賽狀態紀錄。";
  showInjuries();
  }catch(e){if(id!==injuryReq)return;$("hz-injury-status").textContent="此聯賽目前無法取得有效傷停報告。";
- $("hz-injury-results").innerHTML=info("來源未提供此聯賽的傷停欄位，或連線暫時失敗。這不代表沒有傷病。")+'<p class="hz-r-source"><a href="'+esc(base+lg+"/injuries")+'" target="_blank" rel="noopener noreferrer">檢查 ESPN 原始來源</a></p>';
+  $("hz-injury-results").innerHTML=lg==="basketball/tpbl"?info(e?.message==="NO_CURRENT_TPBL_REPORT"?"TPBL 官方尚未發布涵蓋今日的傷病週報；不代表沒有傷病。":"TPBL 官方傷病來源暫時無法讀取或格式無法驗證；不代表沒有傷病。")+'<p class="hz-r-source"><a href="'+esc(tpblSource)+'" target="_blank" rel="noopener noreferrer">檢查 TPBL 官方傷病名單</a></p>':info("來源未提供此聯賽的傷停欄位，或連線暫時失敗。這不代表沒有傷病。")+'<p class="hz-r-source"><a href="'+esc(base+lg+"/injuries")+'" target="_blank" rel="noopener noreferrer">檢查 ESPN 原始來源</a></p>';
  }finally{if(id===injuryReq){injuryLoading=false;btn.disabled=false;btn.textContent="↻ 更新傷停"}}
 }
 function finalMatch(e){

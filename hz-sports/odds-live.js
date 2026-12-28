@@ -205,7 +205,7 @@ const hasPrice=v=>v!==null&&v!==undefined&&v!=="";
 const hasLine=v=>hasPrice(v)&&Number.isFinite(Number(v));
 function matchTeams(e){const cs=comp(e).competitors||[];return {away:cs.find(x=>x.homeAway==="away")?.team||cs[0]?.team,home:cs.find(x=>x.homeAway==="home")?.team||cs[1]?.team}}
 function marketHTML(o,e,reference=false){
- if(!priceCount(o))return "";
+ if(!priceCount(o)||reference&&!freshSnapshotTime(o.capturedAt))return "";
  const {away:a,home:h}=matchTeams(e);
  const isSoccer=(e.sourceRow?.league||$league.value).startsWith("soccer/")||($league.value==="snapshot"&&$sport.value==="足球");
  const price=v=>hasPrice(v)?safe(v):"—";
@@ -222,7 +222,17 @@ function marketHTML(o,e,reference=false){
  }
  if(!fields.length)return "";
  const provider=typeof o.provider==="string"?o.provider:"未標示業者";
- return '<div class="hz-odds-provider">'+(reference?'參考盤口來源：':'賠率來源：')+safe(provider)+(o.captureLabel?'｜快照：'+safe(o.captureLabel):o.capturedAt?'｜更新：'+safe(new Date(o.capturedAt).toLocaleString("zh-TW",{timeZone:"Asia/Taipei"})):'')+'｜來源可能延遲或變動</div>'+fields.join("")+'<p class="subtle">'+(o.sourceUrl&&o.sourceUrl.startsWith("https://")?' <a href="'+safe(o.sourceUrl)+'" target="_blank" rel="noopener noreferrer">資料來源</a>':'')+(o.spreadSourceUrl&&o.spreadSourceUrl.startsWith("https://")?' · <a href="'+safe(o.spreadSourceUrl)+'" target="_blank" rel="noopener noreferrer">讓球來源</a>':'')+'</p>';
+ const html='<div class="hz-odds-provider">'+(reference?'參考盤口來源：':'賠率來源：')+safe(provider)+(o.captureLabel?'｜快照：'+safe(o.captureLabel):o.capturedAt?'｜更新：'+safe(new Date(o.capturedAt).toLocaleString("zh-TW",{timeZone:"Asia/Taipei"})):'')+'｜來源可能延遲或變動</div>'+fields.join("")+'<p class="subtle">'+(o.sourceUrl&&o.sourceUrl.startsWith("https://")?' <a href="'+safe(o.sourceUrl)+'" target="_blank" rel="noopener noreferrer">資料來源</a>':'')+(o.spreadSourceUrl&&o.spreadSourceUrl.startsWith("https://")?' · <a href="'+safe(o.spreadSourceUrl)+'" target="_blank" rel="noopener noreferrer">讓球來源</a>':'')+'</p>';
+ return reference?'<div data-hz-snapshot-at="'+safe(o.capturedAt)+'">'+html+'</div>':html;
+}
+// Expire displayed reference quotes without requesting fresh source data.
+function expireDisplayedSnapshots(){
+ for(const node of $detail.querySelectorAll('[data-hz-snapshot-at]')){
+   if(freshSnapshotTime(node.dataset.hzSnapshotAt))continue;
+   node.removeAttribute('data-hz-snapshot-at');
+   node.innerHTML='<div class="hz-odds-no-data">公開參考快照已過期（超過90分鐘），請重新查詢。</div>';
+   if(!$detail.querySelector('.hz-odds-market'))status('公開參考快照已過期，尚未取得新的有效盤口。');
+ }
 }
 async function liveEventFor(e,lg){
  if(!e.sourceRow)return lg!=="snapshot"?{event:e,league:lg}:null;
@@ -287,5 +297,8 @@ function refreshSelectedOdds(){
  return loadMatches();
 }
 $sport.addEventListener("change",fillLeagues);$league.addEventListener("change",loadMatches);$match.addEventListener("change",()=>loadOdds());$refresh.addEventListener("click",refreshSelectedOdds);
+window.setInterval(expireDisplayedSnapshots,1000);
+document.addEventListener('visibilitychange',expireDisplayedSnapshots);
+window.addEventListener('pageshow',expireDisplayedSnapshots);
 fillLeagues();
 })();

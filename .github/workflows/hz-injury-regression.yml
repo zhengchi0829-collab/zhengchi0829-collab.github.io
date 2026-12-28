@@ -27,9 +27,9 @@ jobs:
           node --check hz-sports/odds-cache-view.js
           python - <<'PY'
           import sys
-          from datetime import datetime, timezone
+          from datetime import date, datetime, timezone
           sys.path.insert(0, 'hz-sports-odds')
-          from refresh_injuries import valid_report, compact_nfl_report, fetch, MAX_BYTES, NFL_MAX_BYTES
+          from refresh_injuries import valid_report, compact_nfl_report, fetch, MAX_BYTES, NFL_MAX_BYTES, tpbl_select, tpbl_normalize, NoCurrentTPBLReport
           from unittest.mock import patch, MagicMock
           import json
           assert MAX_BYTES == 5_000_000 and NFL_MAX_BYTES == 20_000_000
@@ -52,18 +52,48 @@ jobs:
               except ValueError:
                   continue
               raise AssertionError('Invalid report accepted')
+          week={'id':11,'season_id':3,'season':{'status':'IN_PROGRESS'},'starts_on':'2026-12-21','ends_on':'2026-12-27','name':'Week 11'}
+          teams=[{'id':i,'name':f'Fixture Team {i}','injuries':[]} for i in range(1,8)]
+          teams[0]['injuries']=[{'id':1,'player':{'id':1,'name':'Synthetic TPBL Player'},'status':'GTD','reason_category_label':'傷勢','reason_note':'腳踝不適'}]
+          assert tpbl_select({'result':[week]},date(2026,12,27))==week
+          normalized=tpbl_normalize({'result':{**week,'teams':teams}},week,date(2026,12,27))
+          assert normalized['provider']=='tpbl' and normalized['valid_through']=='2026-12-27'
+          assert normalized['injuries'][0]['injuries'][0]['status']=='Game Time Decision'
+          assert normalized['injuries'][0]['injuries'][0]['shortComment']=='傷勢｜腳踝不適'
+          try:
+              tpbl_select({'result':[week]},date(2026,12,28))
+          except NoCurrentTPBLReport:
+              pass
+          else:
+              raise AssertionError('Expired TPBL week accepted')
+          try:
+              tpbl_normalize({'result':{**week,'teams':teams[:6]}},week,date(2026,12,27))
+          except ValueError:
+              pass
+          else:
+              raise AssertionError('Partial TPBL coverage accepted')
           PY
           node <<'JS'
           const fs=require('node:fs'), assert=require('node:assert/strict');
           const s=fs.readFileSync('hz-sports/odds-cache-view.js','utf8');
           const src=s.slice(s.indexOf('const textValue='),s.indexOf('async function json('));
-          const f=new Function('window',src+';return {injuryRows,historicalInjuryDate}')({});
+          const f=new Function('window',src+';return {injuryRows,historicalInjuryDate,tpblSelect,tpblNormalize,tpblWindow,chineseInjury}')({});
           const y=new Date().getUTCFullYear();
           assert.throws(()=>f.injuryRows({season:{year:y-3},injuries:[]}),/OUTDATED_INJURY_SEASON/);
           assert.deepEqual(f.injuryRows({season:{year:y},injuries:[]}),[]);
           const rows=f.injuryRows({season:{year:y},injuries:[{athlete:{id:'fixture',displayName:'Synthetic fixture'},status:'Out',date:new Date(Date.now()-366*86400000).toISOString()}]});
           assert.equal(rows[0].status.kind,'');
           assert.equal(f.historicalInjuryDate(new Date().toISOString()),false);
+          const week={id:11,season_id:3,season:{status:'IN_PROGRESS'},starts_on:'2026-12-21',ends_on:'2026-12-27'};
+          const teams=Array.from({length:7},(_,i)=>({id:i+1,name:'Fixture Team '+i,injuries:[]}));
+          teams[0].injuries=[{id:1,player:{id:1,name:'Synthetic TPBL Player'},status:'GTD',reason_category_label:'傷勢',reason_note:'腳踝不適'}];
+          assert.equal(f.tpblSelect({result:[week]},'2026-12-27'),week);
+          assert.throws(()=>f.tpblSelect({result:[week]},'2026-12-28'),/NO_CURRENT_TPBL_REPORT/);
+          assert.throws(()=>f.tpblNormalize({result:{...week,teams:teams.slice(1)}},week,'2026-12-27'),/INVALID_TPBL_REPORT/);
+          const tpblRows=f.injuryRows(f.tpblNormalize({result:{...week,teams}},week,'2026-12-27'));
+          assert.equal(tpblRows[0].status.kind,'warn');
+          assert.equal(f.chineseInjury(tpblRows[0]),'傷勢｜腳踝不適');
+          assert.equal(f.tpblWindow('2026-12-28','2027-01-03','2027-01-01'),true);
           JS
       - name: Install browser for isolated UI test
         run: |
@@ -81,6 +111,11 @@ jobs:
               for(const viewport of [{width:1280,height:800},{width:390,height:844}]){
                 const page=await browser.newPage({viewport});
                 let snapshotAge=10, nflLiveRequests=0, localCacheRequests=0, remoteCacheRequests=0, localCacheMode='fresh';
+                let tpblMode='current',tpblDetails=0;
+                const shiftDay=n=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(Date.now()+n*86400000));
+                const tpblWeek=()=>({id:11,season_id:3,season:{status:'IN_PROGRESS'},starts_on:shiftDay(-6),ends_on:shiftDay(tpblMode==='current'?0:-1)});
+                const tpblTeams=Array.from({length:7},(_,i)=>({id:i+1,name:'Synthetic TPBL Team '+i,injuries:[]}));
+                tpblTeams[0].injuries=[{id:1,player:{id:1,name:'Synthetic TPBL Player'},status:'OUT',reason_category_label:'傷勢',reason_note:'腳踝不適'}];
                 const report=(player,age=10)=>({leagues:{'football/nfl':{state:'ok',captured_at:new Date(Date.now()-age*60000).toISOString(),data:{season:{year:new Date().getUTCFullYear()},injuries:[{athlete:{id:'nfl-fixture',displayName:player},status:'Questionable',date:new Date().toISOString()}]}}}});
                 await page.route('**/*',async route=>{
                   const u=new URL(route.request().url());
@@ -93,6 +128,11 @@ jobs:
                     return route.fulfill({json:report('NFL Remote Fixture')});
                   }
                   if(u.hostname==='127.0.0.1')return route.continue();
+                  if(u.hostname==='api.tpbl.basketball'){
+                    if(tpblMode==='failure')return route.abort();
+                    if(u.pathname.endsWith('/injury-reports'))return route.fulfill({json:{result:[tpblWeek()]}});
+                    tpblDetails++;return route.fulfill({json:{result:{...tpblWeek(),teams:tpblTeams}}});
+                  }
                   if(route.request().resourceType()==='image'||route.request().resourceType()==='font'||route.request().resourceType()==='stylesheet')return route.abort();
                   const target=u.searchParams.get('url')||u.href;
                   if(target.includes('tw_third_party_odds.json')||target.includes('/api/odds-snapshot')){
@@ -125,8 +165,24 @@ jobs:
                   assert.equal(nflLiveRequests,0);
                 }
                 assert.equal(remoteCacheRequests,2);
+                await page.locator('#hz-injury-sport').selectOption('籃球');
+                await page.locator('#hz-injury-league').selectOption('basketball/tpbl');
+                await page.waitForFunction(()=>document.querySelector('#hz-injury-results')?.textContent.includes('Synthetic TPBL Player')&&!document.querySelector('#hz-injury-refresh').disabled);
+                const tpblText=await page.locator('#hz-injury-results').textContent();
+                assert.ok(tpblText.includes('TPBL 官方傷病週報')&&tpblText.includes('傷勢｜腳踝不適')&&tpblText.includes('官方適用週期'));
+                assert.equal(tpblDetails,1);
+                tpblMode='expired';
+                await page.locator('#hz-injury-refresh').click();
+                await page.waitForFunction(()=>document.querySelector('#hz-injury-results')?.textContent.includes('尚未發布涵蓋今日')&&!document.querySelector('#hz-injury-refresh').disabled);
+                assert.ok(!(await page.locator('#hz-injury-results').textContent()).includes('Synthetic TPBL Player'));
+                assert.equal(tpblDetails,1);
+                tpblMode='failure';
+                await page.locator('#hz-injury-refresh').click();
+                await page.waitForFunction(()=>document.querySelector('#hz-injury-results')?.textContent.includes('官方傷病來源暫時無法讀取')&&!document.querySelector('#hz-injury-refresh').disabled);
+                assert.equal(tpblDetails,1);
                 await page.close();
               }
             }finally{await browser.close()}
           })().catch(e=>{console.error(e);process.exitCode=1});
           JS
+

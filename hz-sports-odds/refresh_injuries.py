@@ -3,7 +3,7 @@
 No credentials, paid API or betting data are used. Run from the repository root.
 """
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -20,10 +20,92 @@ BASE = "https://site.api.espn.com/apis/site/v2/sports/"
 OUT = Path(__file__).resolve().parents[1] / "hz-sports" / "injury-cache.json"
 MAX_BYTES = 5_000_000
 NFL_MAX_BYTES = 20_000_000
+TPBL_REPORTS = "https://api.tpbl.basketball/api/injury-reports"
+TPBL_SOURCE = "https://tpbl.basketball/injuries"
+TPBL_ZONE = timezone(timedelta(hours=8))
+TPBL_STATUSES = {"OUT": "Out", "Q": "Questionable", "QUESTIONABLE": "Questionable", "P": "Probable", "PROBABLE": "Probable", "GTD": "Game Time Decision"}
+
+
+class NoCurrentTPBLReport(ValueError):
+    """The official list is readable, but no published period covers today."""
 
 
 def now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def tpbl_period(report, day):
+    """Only the official season's explicitly published, current week applies."""
+    try:
+        start = date.fromisoformat(report["starts_on"])
+        end = date.fromisoformat(report["ends_on"])
+        return (type(report["id"]) is int and report["id"] > 0
+                and report["season"]["status"] == "IN_PROGRESS"
+                and start.isoformat() == report["starts_on"] and end.isoformat() == report["ends_on"]
+                and start <= day <= end and (end - start).days <= 7)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def tpbl_select(payload, day):
+    reports = payload.get("result")
+    if not isinstance(reports, list):
+        raise ValueError("Missing TPBL report list")
+    matching = [r for r in reports if tpbl_period(r, day)]
+    if not matching:
+        raise NoCurrentTPBLReport("No published current TPBL report")
+    if len(matching) != 1:
+        raise ValueError("Ambiguous current TPBL reports")
+    return matching[0]
+
+
+def tpbl_normalize(payload, period, day):
+    report = payload.get("result")
+    if not tpbl_period(report, day) or any(report[k] != period[k] for k in ("id", "starts_on", "ends_on", "season_id")):
+        raise ValueError("TPBL report period mismatch")
+    teams = report.get("teams")
+    if not isinstance(teams, list) or len(teams) != 7:
+        raise ValueError("Incomplete TPBL team coverage")
+    groups, ids = [], set()
+    for team in teams:
+        team_id, name, entries = team.get("id"), team.get("name"), team.get("injuries")
+        if type(team_id) is not int or team_id in ids or not isinstance(name, str) or not name.strip() or not isinstance(entries, list):
+            raise ValueError("Invalid TPBL team")
+        ids.add(team_id)
+        group = {"team": {"id": "tpbl-" + str(team_id), "displayName": name}, "injuries": []}
+        logo = (team.get("meta") or {}).get("logo")
+        if isinstance(logo, str) and logo.startswith("https://assets.tpbl.basketball/"):
+            group["team"]["logo"] = logo
+        for injury in entries:
+            player = injury.get("player") or {}
+            status = TPBL_STATUSES.get(str(injury.get("status", "")).upper())
+            player_name = player.get("name")
+            reasons = [injury.get("reason_category_label"), injury.get("reason_note")]
+            if not status or not isinstance(player_name, str) or not player_name.strip() or type(injury.get("id")) is not int or type(player.get("id")) is not int:
+                raise ValueError("Unrecognized TPBL injury record")
+            group["injuries"].append({"id": str(injury["id"]), "athlete": {"id": str(player["id"]), "displayName": player_name}, "status": status, "shortComment": "｜".join(x for x in reasons if isinstance(x, str) and x.strip())})
+        groups.append(group)
+    result = {"provider": "tpbl", "report_name": report.get("name", ""), "valid_from": report["starts_on"], "valid_through": report["ends_on"], "injuries": groups}
+    valid_report(result)
+    return result
+
+
+def tpbl_json(url):
+    req = Request(url, headers={"Accept": "application/json", "User-Agent": "HzSportsInjuryRefresh/1.0"})
+    with urlopen(req, timeout=15) as response:
+        if response.status != 200:
+            raise ValueError("Unexpected TPBL HTTP status")
+        body = response.read(MAX_BYTES + 1)
+    if len(body) > MAX_BYTES:
+        raise ValueError("TPBL response too large")
+    return json.loads(body)
+
+
+def fetch_tpbl():
+    day = datetime.now(TPBL_ZONE).date()
+    # No historical report is downloaded or exposed as today's injury list.
+    period = tpbl_select(tpbl_json(TPBL_REPORTS), day)
+    return tpbl_normalize(tpbl_json(TPBL_REPORTS + "/" + str(period["id"])), period, day)
 
 
 def valid_report(data):
@@ -91,8 +173,10 @@ def compact_nfl_report(data):
 
 
 def fetch(league):
-    url = BASE + league + "/injuries"
+    url = TPBL_SOURCE if league == "basketball/tpbl" else BASE + league + "/injuries"
     try:
+        if league == "basketball/tpbl":
+            return league, {"state": "ok", "captured_at": now(), "source_url": url, "data": fetch_tpbl()}
         req = Request(url, headers={"Accept": "application/json", "User-Agent": "HzSportsInjuryRefresh/1.0"})
         cap = NFL_MAX_BYTES if league == "football/nfl" else MAX_BYTES
         with urlopen(req, timeout=25 if league == "football/nfl" else 15) as response:
@@ -124,6 +208,11 @@ def main():
             # Never resurrect a report rejected by current validation.
             try:
                 valid_report(old["data"])
+                if league == "basketball/tpbl":
+                    prior = old["data"]
+                    day = datetime.now(TPBL_ZONE).date().isoformat()
+                    if entry.get("error") == "NoCurrentTPBLReport" or prior.get("provider") != "tpbl" or not prior.get("valid_from", "9999") <= day <= prior.get("valid_through", ""):
+                        raise ValueError("Expired TPBL week")
             except (ValueError, TypeError, AttributeError):
                 pass
             else:

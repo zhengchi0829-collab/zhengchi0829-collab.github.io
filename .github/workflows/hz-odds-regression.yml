@@ -4,6 +4,7 @@ on:
     paths:
       - 'hz-sports-odds/server.py'
       - 'hz-sports/odds-live.js'
+      - 'hz-sports/index.html'
       - '.github/workflows/hz-odds-regression.yml'
   push:
     branches: ['fix/website-odds-freshness-20261203']
@@ -59,13 +60,14 @@ jobs:
             try {
               for(const viewport of [{width:1280,height:800},{width:390,height:844}]){
                 const page=await browser.newPage({viewport});
-                let snapshotAge=10;
+                let snapshotAge=10, snapshotRequests=0;
                 await page.route('**/*',async route=>{
                   const u=new URL(route.request().url());
                   if(u.hostname==='127.0.0.1')return route.continue();
                   if(route.request().resourceType()==='image'||route.request().resourceType()==='font'||route.request().resourceType()==='stylesheet')return route.abort();
                   const target=u.searchParams.get('url')||u.href;
                   if(target.includes('tw_third_party_odds.json')||target.includes('/api/odds-snapshot')){
+                    snapshotRequests++;
                     const now=Date.now(),day=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now));
                     return route.fulfill({json:{day,captured_at:new Date(now-snapshotAge*60000).toISOString(),leagues:{NBA:[{event_id:'fixture',home:'Synthetic Home',away:'Synthetic Away',start:new Date(now+86400000).toISOString(),home_price:1.91,away_price:1.92}]}}});
                   }
@@ -79,6 +81,12 @@ jobs:
                 await page.locator('#hz-odds-sport').selectOption('籃球');
                 await page.locator('#hz-odds-league').selectOption('snapshot');
                 await page.waitForFunction(()=>document.querySelector('#hz-odds-detail')?.textContent.includes('1.91'));
+                const requestsBeforeExpiry=snapshotRequests;
+                await page.clock.setFixedTime(new Date(Date.now()+81*60000));
+                await page.waitForFunction(()=>document.querySelector('#hz-odds-detail')?.textContent.includes('已過期'));
+                assert.ok(!(await page.locator('#hz-odds-detail').innerText()).includes('1.91'));
+                assert.equal(snapshotRequests,requestsBeforeExpiry,'Idle expiry must not fetch any new snapshot');
+                await page.clock.setFixedTime(new Date());
                 snapshotAge=120;
                 await page.locator('#hz-odds-refresh').click();
                 await page.waitForFunction(()=>!document.querySelector('#hz-odds-refresh').disabled);
@@ -87,5 +95,65 @@ jobs:
                 await page.close();
               }
             }finally{await browser.close()}
+          })().catch(e=>{console.error(e);process.exitCode=1});
+          JS
+
+      - name: Verify Taipei fixture periods and status in desktop and mobile Chromium
+        run: |
+          python -m http.server 8766 --bind 127.0.0.1 --directory hz-sports > /tmp/hz-fixture.log 2>&1 &
+          node <<'JS'
+          const {chromium}=require('playwright');
+          const assert=require('node:assert/strict');
+          const makeEvent=(id,date,state)=>({
+            id,date,status:{type:{state}},
+            competitions:[{competitors:[
+              {homeAway:'away',score:'101',team:{id:'1',displayName:'Fixture Away '+id}},
+              {homeAway:'home',score:'99',team:{id:'2',displayName:'Fixture Home '+id}}
+            ]}]
+          });
+          const fixtures=[
+            makeEvent('previous','2026-12-20T15:59:59Z','post'),
+            makeEvent('today-final','2026-12-20T16:00:00Z','post'),
+            makeEvent('today-live','2026-12-21T07:00:00Z','in'),
+            makeEvent('today-later','2026-12-21T15:59:59Z','pre'),
+            makeEvent('tomorrow','2026-12-21T16:00:00Z','pre'),
+            makeEvent('last-seven','2026-12-28T15:59:59Z','pre'),
+            makeEvent('eighth-day','2026-12-28T16:00:00Z','pre'),
+            makeEvent('last-fourteen','2027-01-04T15:59:59Z','pre'),
+            makeEvent('after-fourteen','2027-01-04T16:00:00Z','pre')
+          ];
+          (async()=>{
+            const browser=await chromium.launch({headless:true});
+            try {
+              for(const viewport of [{width:1280,height:800},{width:390,height:844}]){
+                const page=await browser.newPage({viewport});
+                await page.clock.setFixedTime(new Date('2026-12-21T08:00:00Z'));
+                await page.route('**/*',async route=>{
+                  const u=new URL(route.request().url());
+                  if(u.hostname==='127.0.0.1')return route.continue();
+                  if(['image','font','stylesheet'].includes(route.request().resourceType()))return route.abort();
+                  const target=u.searchParams.get('url')||u.href;
+                  if(target.includes('/basketball/nba/scoreboard'))return route.fulfill({json:{events:fixtures}});
+                  return route.fulfill({json:{events:[],teams:[],items:[]}});
+                });
+                await page.goto('http://127.0.0.1:8766/#fixtures',{waitUntil:'domcontentloaded'});
+                await page.locator('[data-pick-sport="籃球"]').click();
+                await page.locator('[data-pick-league="basketball/nba"]').click();
+                const rows=page.locator('#fixture-result tbody tr:not(.detail)');
+                const check=async (n,dates)=>{
+                  await page.waitForFunction(n=>document.querySelectorAll('#fixture-result tbody tr:not(.detail)').length===n,n);
+                  const text=await rows.locator('td.time').allTextContents();
+                  assert.deepEqual(text.map(x=>x.slice(0,5)),dates);
+                };
+                await check(2,['12/22','12/28']);
+                await page.locator('#fixture-days').selectOption('1');
+                await check(3,['12/21','12/21','12/21']);
+                assert.match(await rows.nth(0).innerText(),/已完賽.*101:99/s);
+                assert.match(await rows.nth(1).innerText(),/進行中/);
+                await page.locator('#fixture-days').selectOption('14');
+                await check(4,['12/22','12/28','12/29','01/04']);
+                await page.close();
+              }
+            } finally {await browser.close()}
           })().catch(e=>{console.error(e);process.exitCode=1});
           JS

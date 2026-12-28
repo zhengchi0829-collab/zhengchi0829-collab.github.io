@@ -570,11 +570,11 @@ root.querySelectorAll("[data-expand]").forEach(b=>b.addEventListener("click",()=
 }));root.querySelectorAll(".collapse").forEach(b=>b.addEventListener("click",()=>{let t=b.closest(".league").querySelector(".table-wrap");t.hidden=!t.hidden;b.textContent=t.hidden?"+":"−"}))}
 async function fetchLeague(def,days,past){
 if(leagueUnsupported(def))throw Error("SOURCE_NOT_CONNECTED");
-const now=Date.now(),day=86400000,from=past?now-days*day:now-day,to=past?now:now+days*day;
+const now=Date.now(),day=86400000,taipeiOffset=8*3600000,today=Math.floor((now+taipeiOffset)/day)*day-taipeiOffset,from=past?now-days*day:days===1?today:today+day,to=past?now:from+days*day;
 const months=new Set();const cur=new Date(from);cur.setUTCDate(1);cur.setUTCHours(0,0,0,0);while(cur.getTime()<=to){months.add(cur.getUTCFullYear()+String(cur.getUTCMonth()+1).padStart(2,"0"));cur.setUTCMonth(cur.getUTCMonth()+1)}
 const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),13000);
 try{
-const dates=def[2]==="football/college-football"?Array.from({length:Math.ceil((to-from)/day)},(_,i)=>new Date(from+i*day).toISOString().slice(0,10).replace(/-/g,"")):[...months];
+const dates=def[2]==="football/college-football"?Array.from({length:Math.ceil((to-Math.floor(from/day)*day)/day)},(_,i)=>new Date(Math.floor(from/day)*day+i*day).toISOString().slice(0,10).replace(/-/g,"")):[...months];
 const calls=dates.map(async month=>{const url="https://site.api.espn.com/apis/site/v2/sports/"+def[2]+"/scoreboard?dates="+month+"&limit=250"+(def[2]==="basketball/mens-college-basketball"?"&groups=50":def[2]==="football/college-football"?"&groups=80":"");const res=await fetch(url,{signal:ctl.signal,cache:"no-store"});if(!res.ok)throw Error("HTTP "+res.status);const obj=await res.json();return obj.events||[]});
 const replies=await Promise.allSettled(calls),events=replies.filter(r=>r.status==="fulfilled").flatMap(r=>r.value);if(!events.length&&replies.every(r=>r.status==="rejected"))throw Error("All scoreboard sources failed");
 const seen=new Set();return events.filter(e=>{const stamp=Date.parse(e.date||"");if(!Number.isFinite(stamp)||stamp<from||stamp>=to||!teams(e)||seen.has(e.id))return false;seen.add(e.id);return past?e.status?.type?.state==="post":true}).map(event=>({def,event,t:teams(event)}))
