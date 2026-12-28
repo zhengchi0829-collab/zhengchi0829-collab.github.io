@@ -185,4 +185,23 @@ jobs:
             }finally{await browser.close()}
           })().catch(e=>{console.error(e);process.exitCode=1});
           JS
+  tpbl-current-source:
+    if: github.event_name == 'pull_request' && github.head_ref == 'fix/injury-official-sources-20261210'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify current TPBL official report without publishing data
+        run: |
+          python - <<'PY'
+          import sys
+          sys.path.insert(0, 'hz-sports-odds')
+          from refresh_injuries import fetch_tpbl
+          report=fetch_tpbl()
+          print('Official TPBL report period:', report['valid_from'], report['valid_through'])
+          print('Verified teams:', len(report['injuries']), 'source records:', sum(len(group['injuries']) for group in report['injuries']))
+          PY
 
